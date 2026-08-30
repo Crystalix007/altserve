@@ -76,6 +76,21 @@ and `--json`.
   usage descriptions, and the largest icon PNG from the archive.
 - See `ARCHITECTURE.md` for the package layout and design decisions.
 
+## macOS status bar
+
+On macOS, `altserve serve` (foreground or via the LaunchAgent) shows a
+menu-bar icon with:
+
+- a live status line — mode + source URL (e.g. `funnel ·
+  https://altserve.tail1234.ts.net/`)
+- **Funnel on/off** — persists to config and swaps the HTTPS listener live,
+  no restart
+- Copy source URL, Open source URL, Open state directory
+- Quit — shuts the daemon down cleanly
+
+`make app` builds a proper `altserve.app` (LSUIElement, no Dock icon) with a
+generated icon; the menu bar works from the plain binary too.
+
 ## Limitations & troubleshooting
 
 - **Free Apple ID quotas**: at most **3 installed apps** per device, **10 app

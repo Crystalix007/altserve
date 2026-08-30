@@ -90,6 +90,9 @@ start` → poll `status.json` for the funnel URL → print URL + QR code.
   eliminates staleness bugs around funnel toggles.
 - Icon extraction is best-effort (largest PNG in the bundle); asset-catalog
   (`.car`) builds fall back to `--icon` on `app add`.
-- The macOS menu bar entry (systray, darwin build tag) is planned but not yet
-  implemented; the launchd LaunchAgent already runs in the GUI session so a
-  tray will attach cleanly.
+- The macOS status bar entry lives in `internal/tray`: systray behind a
+  darwin build tag (a no-op elsewhere, so Linux/CI builds never link AppKit).
+  It must run on the main goroutine because AppKit's `[NSApp run]` requires
+  it, so on macOS the serve command runs the daemon in a goroutine and the
+  tray on main. The tray drives Funnel through the daemon's in-process
+  `Control` (persist + listener swap, no restart).
