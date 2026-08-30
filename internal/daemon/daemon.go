@@ -246,7 +246,7 @@ func RunWithControl(ctx context.Context, opts Options, ctrl *Control) error {
 		}
 		httpServer := &http.Server{Handler: handler}
 		serveErr := make(chan error, 1)
-		go func() { serveErr <- httpServer.Serve(ln) }()
+		go func(hs *http.Server, l net.Listener) { serveErr <- hs.Serve(l) }(httpServer, ln)
 
 		mode := "tailnet"
 		if funnel {
