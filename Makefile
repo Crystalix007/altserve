@@ -36,6 +36,8 @@ app: build
 	cp assets/icon-1024.png "$(ICONSET)/icon_512x512@2x.png"
 	iconutil -c icns "$(ICONSET)" -o build/altserve.icns
 	cp build/altserve.icns "$(APP_DIR)/Contents/Resources/altserve.icns"
+	# Ad-hoc sign the bundle so Gatekeeper treats it as a proper app.
+	codesign --force -s - "$(APP_DIR)"
 	@echo "built $(APP_DIR)"
 
 clean:
