@@ -6,3 +6,4 @@ build/
 /state
 /altserve
 *.ipa
+.pi-lens/

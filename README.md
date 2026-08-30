@@ -1,0 +1,93 @@
+# altserve
+
+Self-hosted [AltStore](https://altstore.io) source server over **Tailscale
+Funnel** — with a CLI to add apps, push builds, and list what's published.
+One command deploys it as a background daemon and prints a URL (and QR code)
+that works on any device with internet, not just your LAN.
+
+## Quickstart
+
+```sh
+go build -o altserve ./cmd/altserve
+
+# 1. Point Tailscale at the machine: Funnel must be enabled for the node.
+#    (https://login.tailscale.com/admin/servers) and an auth key should be in
+#    the environment when the daemon runs:
+export TS_AUTHKEY=tskey-auth-...
+
+# 2. One-command deploy — installs the daemon, starts it, prints the source URL + QR:
+./altserve up
+
+# 3. Add an app from a local IPA (metadata, icon, privacy keys extracted automatically):
+./altserve app add build/MyApp.ipa
+
+# 4. Push a new build whenever you rebuild (same bundle id required):
+./altserve app push build/MyApp-2.0.ipa --notes "fixed the crash"
+
+# 5. In AltStore on the device: Sources → add → paste the URL `altserve up` printed.
+```
+
+The daemon serves `/source.json` (the source), the IPAs, icons, and a landing
+page — over Funnel at `https://<hostname>.<tailnet>.ts.net`. Devices without
+Tailscale installed can install apps from it; AltStore re-signs them with the
+user's own Apple ID.
+
+## Commands
+
+| command | what it does |
+|---|---|
+| `altserve up` | one-command deploy: install + start daemon, wait for Funnel, print URL + QR |
+| `altserve down` | stop the daemon (state kept) |
+| `altserve status` | daemon running? mode, URL, funnel, app count |
+| `altserve init` | create the state dir + default config |
+| `altserve serve [--local] [--port N]` | run the daemon in the foreground |
+| `altserve app add <app.ipa> [--name] [--developer] [--description] [--icon] [--entitlements] [--notes]` | register a new app + first build |
+| `altserve app push <app.ipa> [--force] [--notes]` | add a new build of an existing app |
+| `altserve app list [--json]` | what's published |
+| `altserve app info <bundleID> [--json]` | details incl. per-build sha256 |
+| `altserve app remove <bundleID> [--yes]` | remove an app |
+| `altserve daemon install/uninstall/start/stop/status` | launchd / systemd lifecycle |
+| `altserve funnel on/off` | toggle public Funnel (restarts the daemon) |
+
+Global flags: `--state-dir` (default `~/Library/Application Support/altserve`
+on macOS, `$XDG_DATA_HOME/altserve` elsewhere; `ALTSERVE_STATE_DIR` env wins)
+and `--json`.
+
+## Local development (no Tailscale)
+
+```sh
+./altserve init
+./altserve app add build/MyApp.ipa
+./altserve serve --local --port 8080
+# AltStore on a device on your LAN can add: http://<mac-ip>:8080/source.json
+```
+
+## How it works
+
+- One binary, one state directory, no RPC: the CLI writes files the daemon
+  serves; `/source.json` is regenerated per request with the current base URL,
+  so Funnel toggles never leave stale links.
+- The daemon runs as a LaunchAgent (macOS) or systemd user unit (Linux),
+  managed by `altserve daemon …`.
+- IPA ingestion extracts bundle id, versions, min iOS version, name, privacy
+  usage descriptions, and the largest icon PNG from the archive.
+- See `ARCHITECTURE.md` for the package layout and design decisions.
+
+## Limitations & troubleshooting
+
+- **Free Apple ID quotas**: at most **3 installed apps** per device, **10 app
+  IDs per 7 days**, and installed apps need re-signing after **7 days**
+  (AltStore does this automatically when the source is reachable). Install
+  failures with error 1009 mean the App ID quota is exhausted.
+- **Funnel pre-requisite**: Funnel must be enabled for the node in the
+  Tailscale admin console; without it `serve` reports the error and tells you
+  where to enable it.
+- **Entitlements**: AltStore validates `appPermissions` against the IPA and
+  refuses to install on mismatch. Privacy keys are extracted automatically; if
+  an install fails on entitlements, add them explicitly:
+  `altserve app add MyApp.ipa --entitlements get-task-allow,aps-environment`.
+- **Icons**: modern Xcode builds pack icons into asset catalogs (`.car`), which
+  are not parseable yet — pass `--icon icon.png` to set one manually.
+- The source URL is **public** while Funnel is on — anyone with the link can
+  download the listed IPAs (normal for AltStore sources). Use `funnel off` for
+  tailnet-only reachability.
