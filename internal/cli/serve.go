@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/michaelkuc6/alt-serve/internal/daemon"
 	"github.com/michaelkuc6/alt-serve/internal/state"
+	"github.com/michaelkuc6/alt-serve/internal/tray"
 )
 
 func newInitCmd() *cobra.Command {
@@ -59,14 +61,40 @@ func newServeCmd() *cobra.Command {
 			if cmd.Flags().Changed("funnel") {
 				funnelOverride = &funnel
 			}
-			ctx, stop := signalContext(cmd.Context())
-			defer stop()
-			return daemon.Run(ctx, daemon.Options{
+			opts := daemon.Options{
 				StateDir:       dir,
 				Local:          local,
 				Port:           port,
 				FunnelOverride: funnelOverride,
-			})
+			}
+			ctx, stop := signalContext(cmd.Context())
+			defer stop()
+			if runtime.GOOS != "darwin" {
+				return daemon.Run(ctx, opts)
+			}
+			// The status-bar tray must own the main goroutine (AppKit
+			// requires [NSApp run] on the main thread), so on macOS the
+			// daemon runs alongside it in a goroutine. Quitting the tray
+			// cancels the shared context, which shuts the daemon down.
+			runCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			ctrl := daemon.NewControl(store, local)
+			daemonErr := make(chan error, 1)
+			daemonDone := make(chan struct{})
+			go func() {
+				daemonErr <- daemon.RunWithControl(runCtx, opts, ctrl)
+				close(daemonDone)
+			}()
+			if err := tray.Run(runCtx, tray.Options{
+				Store:      store,
+				Control:    ctrl,
+				Cancel:     cancel,
+				DaemonDone: daemonDone,
+				Version:    version,
+			}); err != nil {
+				return err
+			}
+			return <-daemonErr
 		},
 	}
 	c.Flags().BoolVar(&local, "local", false, "plain HTTP on --port without tailscale (dev/testing)")

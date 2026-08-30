@@ -1,0 +1,167 @@
+//go:build darwin
+
+// The macOS status-bar menu. Run must be called from the main goroutine:
+// fyne.io/systray's darwin loop calls [NSApp run], which AppKit requires on
+// the main thread. The daemon itself runs alongside in a goroutine (see the
+// serve command).
+package tray
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"fyne.io/systray"
+
+	"github.com/michaelkuc6/alt-serve/internal/daemon"
+	"github.com/michaelkuc6/alt-serve/internal/state"
+)
+
+//go:embed icon.png
+var iconPNG []byte
+
+// Run blocks until the tray quits, then cancels the daemon. It must run on
+// the main goroutine (AppKit requirement).
+func Run(ctx context.Context, opts Options) error {
+	var (
+		statusItem *systray.MenuItem
+		funnelItem *systray.MenuItem
+		copyURL    *systray.MenuItem
+		openURL    *systray.MenuItem
+		openState  *systray.MenuItem
+		quitItem   *systray.MenuItem
+	)
+
+	systray.Run(func() {
+		systray.SetIcon(iconPNG)
+		systray.SetTemplateIcon(iconPNG, iconPNG) // monochrome glyph: adapts to dark/light menu bar
+		systray.SetTitle("altserve")
+		systray.SetTooltip("altserve " + opts.Version)
+
+		statusItem = systray.AddMenuItem("starting…", "")
+		statusItem.Disable()
+		systray.AddSeparator()
+		funnelItem = systray.AddMenuItem("Funnel: …", "Serve to the public internet via Tailscale Funnel")
+		copyURL = systray.AddMenuItem("Copy source URL", "")
+		openURL = systray.AddMenuItem("Open source URL", "")
+		openState = systray.AddMenuItem("Open state directory", "")
+		systray.AddSeparator()
+		quitItem = systray.AddMenuItem("Quit altserve", "")
+
+		go handleClicks(opts, funnelItem, copyURL, openURL, openState, quitItem)
+		go refreshLoop(opts, statusItem, funnelItem)
+		go monitor(opts)
+	}, func() {
+		if opts.Cancel != nil {
+			opts.Cancel()
+		}
+	})
+	return nil
+}
+
+// monitor quits the tray when the daemon exits. The daemon exits on its own
+// error or on context cancellation (SIGINT in the terminal), so this one
+// signal covers both paths; quitting the tray from the menu calls
+// opts.Cancel, which stops the daemon and closes DaemonDone in turn.
+func monitor(opts Options) {
+	<-opts.DaemonDone
+	systray.Quit()
+}
+
+func handleClicks(opts Options, funnelItem, copyURL, openURL, openState, quitItem *systray.MenuItem) {
+	go func() {
+		for range funnelItem.ClickedCh {
+			cfg, err := opts.Store.Config()
+			if err != nil {
+				continue
+			}
+			if err := opts.Control.SetFunnel(!cfg.FunnelEnabled); err != nil {
+				fmt.Fprintln(os.Stderr, "altserve: toggle funnel:", err)
+			}
+		}
+	}()
+	go func() {
+		for range copyURL.ClickedCh {
+			if u := sourceURL(opts.Store); u != "" {
+				copyToClipboard(u)
+			}
+		}
+	}()
+	go func() {
+		for range openURL.ClickedCh {
+			if u := sourceURL(opts.Store); u != "" {
+				_ = exec.Command("open", u).Run()
+			}
+		}
+	}()
+	go func() {
+		for range openState.ClickedCh {
+			_ = exec.Command("open", opts.Store.Dir()).Run()
+		}
+	}()
+	go func() {
+		for range quitItem.ClickedCh {
+			systray.Quit()
+		}
+	}()
+}
+
+// refreshLoop keeps the status line and the Funnel toggle label current.
+func refreshLoop(opts Options, statusItem, funnelItem *systray.MenuItem) {
+	refresh(opts, statusItem, funnelItem)
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		refresh(opts, statusItem, funnelItem)
+	}
+}
+
+func refresh(opts Options, statusItem, funnelItem *systray.MenuItem) {
+	st, _ := readStatus(filepath.Join(opts.Store.Dir(), "status.json"))
+	if st == nil {
+		statusItem.SetTitle("not serving")
+		return
+	}
+	label := "not serving"
+	if st.URL != "" {
+		label = fmt.Sprintf("%s · %s", st.Mode, strings.TrimSuffix(st.URL, "/"))
+	}
+	statusItem.SetTitle(label)
+	if st.Funnel {
+		funnelItem.SetTitle("Funnel: on")
+	} else {
+		funnelItem.SetTitle("Funnel: off")
+	}
+}
+
+func sourceURL(store *state.Store) string {
+	st, _ := readStatus(filepath.Join(store.Dir(), "status.json"))
+	if st == nil || st.URL == "" {
+		return ""
+	}
+	return strings.TrimRight(st.URL, "/") + "/source.json"
+}
+
+func copyToClipboard(s string) {
+	cmd := exec.Command("pbcopy")
+	cmd.Stdin = strings.NewReader(s)
+	_ = cmd.Run()
+}
+
+func readStatus(path string) (*daemon.Status, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var st daemon.Status
+	if err := json.Unmarshal(data, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}

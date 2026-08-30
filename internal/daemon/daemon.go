@@ -35,6 +35,52 @@ type Options struct {
 	FunnelOverride *bool
 }
 
+// Control lets a UI (the macOS status-bar tray) drive a running daemon
+// in-process: toggling Funnel persists the config and switches the HTTPS
+// listener live, with no process restart.
+type Control struct {
+	mu       sync.Mutex
+	store    *state.Store
+	local    bool
+	funnel   bool
+	switchCh chan bool // buffered 1; nil in local mode (no listener to switch)
+}
+
+// NewControl builds a control bound to the daemon's state store. It must be
+// passed to RunWithControl for the switch channel to be consumed.
+func NewControl(store *state.Store, local bool) *Control {
+	return &Control{
+		store:    store,
+		local:    local,
+		switchCh: make(chan bool, 1),
+	}
+}
+
+// SetFunnel persists the new funnel setting and, outside local mode, asks the
+// serve loop to switch listeners. Latest-wins: a stale pending switch is
+// drained so a rapid double-toggle converges on the final value.
+func (c *Control) SetFunnel(on bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cfg, err := c.store.Config()
+	if err != nil {
+		return err
+	}
+	cfg.FunnelEnabled = on
+	if err := c.store.SaveConfig(cfg); err != nil {
+		return err
+	}
+	c.funnel = on
+	if !c.local {
+		select {
+		case <-c.switchCh: // drain a stale pending switch
+		default:
+		}
+		c.switchCh <- on
+	}
+	return nil
+}
+
 // Status is what the daemon writes to <stateDir>/status.json.
 type Status struct {
 	Pid       int    `json:"pid"`
@@ -45,11 +91,18 @@ type Status struct {
 	StartedAt string `json:"startedAt"` // RFC3339
 }
 
-// Run serves until ctx is cancelled. It opens the state store (writing a
-// default config when none exists), takes a process-lifetime exclusive lock
-// on <stateDir>/daemon.lock so a second daemon cannot start, serves HTTP,
-// maintains daemon.pid and status.json, and shuts down gracefully on cancel.
+// Run serves until ctx is cancelled. See RunWithControl.
 func Run(ctx context.Context, opts Options) error {
+	return RunWithControl(ctx, opts, nil)
+}
+
+// RunWithControl serves until ctx is cancelled: it opens the state store
+// (writing a default config when none exists), takes a process-lifetime
+// exclusive lock on <stateDir>/daemon.lock so a second daemon cannot start,
+// serves HTTP (local, funnel, or tailnet-only), maintains daemon.pid and
+// status.json, and shuts down gracefully on cancel. When ctrl is non-nil its
+// switch channel is consumed so Funnel can be toggled live.
+func RunWithControl(ctx context.Context, opts Options, ctrl *Control) error {
 	if opts.StateDir == "" {
 		return errors.New("daemon: empty state dir")
 	}
@@ -82,13 +135,6 @@ func Run(ctx context.Context, opts Options) error {
 		funnel = *opts.FunnelOverride
 	}
 
-	mode := "tailnet"
-	if opts.Local {
-		mode = "local"
-	} else if funnel {
-		mode = "funnel"
-	}
-
 	var tsrv *ts.Server
 	if !opts.Local {
 		tsrv = ts.New(cfg, opts.StateDir)
@@ -101,28 +147,6 @@ func Run(ctx context.Context, opts Options) error {
 		Version: "dev",
 	})
 
-	var ln net.Listener
-	if opts.Local {
-		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", opts.Port))
-		if err != nil {
-			return fmt.Errorf("daemon: listen on :%d: %w", opts.Port, err)
-		}
-	} else {
-		if err := tsrv.Up(ctx); err != nil {
-			return err
-		}
-		if funnel {
-			ln, err = tsrv.ListenFunnel(ctx, ":443")
-		} else {
-			ln, err = tsrv.ListenTLS(ctx, ":443")
-		}
-		if err != nil {
-			return err
-		}
-	}
-
-	httpServer := &http.Server{Handler: handler}
-
 	pidPath := filepath.Join(opts.StateDir, "daemon.pid")
 	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o644); err != nil {
 		return fmt.Errorf("daemon: write pid file: %w", err)
@@ -131,21 +155,29 @@ func Run(ctx context.Context, opts Options) error {
 
 	status := &Status{
 		Pid:       os.Getpid(),
-		Mode:      mode,
-		Funnel:    funnel,
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	statusPath := filepath.Join(opts.StateDir, "status.json")
+	var statusMu sync.Mutex
 	writeStatus := func() {
+		statusMu.Lock()
 		status.URL = resolver.resolve()
 		if apps, err := store.Apps(); err == nil {
 			status.Apps = len(apps)
 		}
-		if data, err := json.MarshalIndent(status, "", "  "); err == nil {
+		data, err := json.MarshalIndent(status, "", "  ")
+		statusMu.Unlock()
+		if err == nil {
 			_ = os.WriteFile(statusPath, append(data, '\n'), 0o644)
 		}
 	}
-	writeStatus()
+	updateMode := func(mode string, f bool) {
+		statusMu.Lock()
+		status.Mode = mode
+		status.Funnel = f
+		statusMu.Unlock()
+	}
+
 	stopTicker := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
@@ -160,28 +192,95 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}()
 
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- httpServer.Serve(ln) }()
-	log.Printf("altserve: serving (%s mode)", mode)
+	if opts.Local {
+		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", opts.Port))
+		if err != nil {
+			close(stopTicker)
+			return fmt.Errorf("daemon: listen on :%d: %w", opts.Port, err)
+		}
+		updateMode("local", false)
+		writeStatus()
+		log.Printf("altserve: serving (local mode)")
+		httpServer := &http.Server{Handler: handler}
+		serveErr := make(chan error, 1)
+		go func() { serveErr <- httpServer.Serve(ln) }()
+		select {
+		case <-ctx.Done():
+			close(stopTicker)
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = httpServer.Shutdown(shutdownCtx)
+			return nil
+		case err := <-serveErr:
+			close(stopTicker)
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return fmt.Errorf("daemon: serve: %w", err)
+			}
+			return nil
+		}
+	}
 
-	select {
-	case <-ctx.Done():
+	// Tailscale mode: a switchable serve loop so a Funnel toggle from the
+	// tray (or any Control) swaps the HTTPS listener without a restart.
+	if ctrl == nil {
+		ctrl = NewControl(store, false)
+	}
+	ctrl.mu.Lock()
+	ctrl.funnel = funnel
+	ctrl.mu.Unlock()
+
+	if err := tsrv.Up(ctx); err != nil {
 		close(stopTicker)
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			log.Printf("altserve: shutdown: %v", err)
+		return err
+	}
+	for {
+		var ln net.Listener
+		if funnel {
+			ln, err = tsrv.ListenFunnel(ctx, ":443")
+		} else {
+			ln, err = tsrv.ListenTLS(ctx, ":443")
 		}
-		if tsrv != nil {
-			_ = tsrv.Close()
+		if err != nil {
+			close(stopTicker)
+			return err
 		}
-		return nil
-	case err := <-serveErr:
-		close(stopTicker)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("daemon: serve: %w", err)
+		httpServer := &http.Server{Handler: handler}
+		serveErr := make(chan error, 1)
+		go func() { serveErr <- httpServer.Serve(ln) }()
+
+		mode := "tailnet"
+		if funnel {
+			mode = "funnel"
 		}
-		return nil
+		updateMode(mode, funnel)
+		writeStatus()
+		log.Printf("altserve: serving (%s mode)", mode)
+
+		reopen := false
+		for !reopen {
+			select {
+			case <-ctx.Done():
+				close(stopTicker)
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = httpServer.Shutdown(shutdownCtx)
+				_ = tsrv.Close()
+				return nil
+			case err := <-serveErr:
+				if err != nil && !errors.Is(err, http.ErrServerClosed) {
+					close(stopTicker)
+					return fmt.Errorf("daemon: serve: %w", err)
+				}
+				reopen = true // listener closed (e.g. by a switch); reopen below
+			case newFunnel := <-ctrl.switchCh:
+				if newFunnel == funnel {
+					continue // duplicate toggle; keep serving
+				}
+				funnel = newFunnel
+				_ = httpServer.Close() // stop Serve; loop reopens in the new mode
+				reopen = true
+			}
+		}
 	}
 }
 

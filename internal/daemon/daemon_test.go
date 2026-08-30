@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/michaelkuc6/alt-serve/internal/state"
 )
 
 // waitForStatus polls for a valid status.json (pid > 0) and returns it.
@@ -101,5 +103,37 @@ func TestRunSingleInstanceLock(t *testing.T) {
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("first Run returned error: %v", err)
+	}
+}
+
+// TestControlSetFunnelPersists verifies the tray-facing control persists the
+// funnel setting to config.json and (in local mode, where there is no
+// listener to switch) does not block or error.
+func TestControlSetFunnelPersists(t *testing.T) {
+	dir := t.TempDir()
+	store, err := state.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveConfig(state.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewControl(store, true) // local mode: no listener switching
+	if err := ctrl.SetFunnel(true); err != nil {
+		t.Fatalf("SetFunnel(true): %v", err)
+	}
+	cfg, err := store.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.FunnelEnabled {
+		t.Fatal("funnel setting not persisted")
+	}
+	if err := ctrl.SetFunnel(false); err != nil {
+		t.Fatalf("SetFunnel(false): %v", err)
+	}
+	cfg, _ = store.Config()
+	if cfg.FunnelEnabled {
+		t.Fatal("funnel setting not persisted on second toggle")
 	}
 }
