@@ -25,6 +25,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -364,6 +365,44 @@ func (s *Store) BuildIPAPath(bundleID, version, buildVersion string) string {
 		return ""
 	}
 	return filepath.Join(dir, "builds", seg, "app.ipa")
+}
+
+// segmentRe matches a canonical build segment "<version>+<build>" where each
+// side is a sanitized path segment. It guards HTTP route lookups so a URL can
+// never address a file outside the build directories.
+var segmentRe = regexp.MustCompile(`^[A-Za-z0-9._-]+\+[A-Za-z0-9._-]+$`)
+
+// IconPath returns the absolute path of the app's icon file, or "" when the
+// bundle id cannot be sanitized into a safe path.
+func (s *Store) IconPath(bundleID string) string {
+	dir, err := s.appDir(bundleID)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "icon.png")
+}
+
+// BuildPathFromSegment resolves the canonical URL segment "<version>+<build>"
+// to the stored IPA path for the app. It errors when the segment is malformed
+// or matches no registered build, so arbitrary files can never be served.
+func (s *Store) BuildPathFromSegment(bundleID, segment string) (string, error) {
+	if !segmentRe.MatchString(segment) {
+		return "", fmt.Errorf("state: malformed build segment %q", segment)
+	}
+	app, err := s.GetApp(bundleID)
+	if err != nil {
+		return "", err
+	}
+	for _, b := range app.Builds {
+		seg, err := buildSegment(b.Version, b.BuildVersion)
+		if err != nil {
+			continue
+		}
+		if seg == segment {
+			return s.BuildIPAPath(bundleID, b.Version, b.BuildVersion), nil
+		}
+	}
+	return "", fmt.Errorf("state: build segment %q not found for app %q", segment, bundleID)
 }
 
 // WriteIcon stores PNG bytes as the app icon and marks the app as having an

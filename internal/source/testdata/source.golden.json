@@ -1,0 +1,51 @@
+{
+  "name": "Test Source",
+  "identifier": "com.test.source",
+  "apps": [
+    {
+      "name": "Example One",
+      "bundleIdentifier": "com.example.one",
+      "localizedDescription": "The first example app.",
+      "iconURL": "https://altserve.tail1234.ts.net/icons/com.example.one.png",
+      "versions": [
+        {
+          "version": "2.0",
+          "buildVersion": "20",
+          "date": "2026-07-01T12:00:00Z",
+          "localizedDescription": "New UI",
+          "downloadURL": "https://altserve.tail1234.ts.net/apps/com.example.one/builds/2.0+20/app.ipa",
+          "size": 2048,
+          "minOSVersion": "15.0"
+        },
+        {
+          "version": "1.0",
+          "buildVersion": "10",
+          "date": "2026-06-01T12:00:00Z",
+          "downloadURL": "https://altserve.tail1234.ts.net/apps/com.example.one/builds/1.0+10/app.ipa",
+          "size": 1024
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [
+          "get-task-allow"
+        ],
+        "privacy": {
+          "NSCameraUsageDescription": "Uses camera"
+        }
+      }
+    },
+    {
+      "name": "Example Two",
+      "bundleIdentifier": "com.example.two",
+      "versions": [
+        {
+          "version": "0.5",
+          "buildVersion": "5",
+          "date": "2026-05-31T12:00:00Z",
+          "downloadURL": "https://altserve.tail1234.ts.net/apps/com.example.two/builds/0.5+5/app.ipa",
+          "size": 512
+        }
+      ]
+    }
+  ]
+}
