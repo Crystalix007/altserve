@@ -27,11 +27,15 @@ import (
 
 // Server wraps a tsnet server.
 type Server struct {
-	// Logf receives tsnet diagnostics, including the first-run interactive
-	// login URL (routed through tsnet's UserLogf). Defaults to log.Printf so
-	// the authentication URL is never swallowed; the daemon may replace it
-	// before calling Up.
+	// Logf receives tsnet's verbose diagnostic stream (backend, wireguard,
+	// control-plane chatter). Quiet by default — pass the daemon's --verbose
+	// flag to re-enable it. Errors still surface through returned errors.
 	Logf func(format string, args ...any)
+	// UserLogf receives tsnet's user-facing messages: the first-run
+	// interactive login URL and login state changes. Always on (defaults to
+	// log.Printf) so the authentication link is never swallowed by the quiet
+	// diagnostic stream.
+	UserLogf func(format string, args ...any)
 
 	srv     *tsnet.Server
 	setup   error // fatal setup failure (e.g. tsnet state dir not creatable)
@@ -45,14 +49,17 @@ type Server struct {
 // is captured and surfaces from the first operation instead of here.
 func New(cfg state.Config, stateDir string) *Server {
 	dir := filepath.Join(stateDir, "tsnet")
+	quiet := func(string, ...any) {}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return &Server{
-			Logf:  log.Printf,
-			setup: fmt.Errorf("tailscale: create state dir %s: %w", dir, err),
+			Logf:     quiet,
+			UserLogf: log.Printf,
+			setup:    fmt.Errorf("tailscale: create state dir %s: %w", dir, err),
 		}
 	}
 	return &Server{
-		Logf: log.Printf,
+		Logf:     quiet,
+		UserLogf: log.Printf,
 		srv: &tsnet.Server{
 			Hostname: cfg.Hostname,
 			Dir:      dir,
@@ -67,7 +74,7 @@ func (s *Server) Up(ctx context.Context) error {
 		return s.setup
 	}
 	s.srv.Logf = s.Logf
-	s.srv.UserLogf = s.Logf
+	s.srv.UserLogf = s.UserLogf
 	// On first run (no auth key, no cached node key) Up blocks while waiting
 	// for the user to open the printed authentication URL; the node key is
 	// then cached in the tsnet state dir so later launches skip login.
@@ -96,7 +103,7 @@ func (s *Server) ListenFunnel(ctx context.Context, addr string) (net.Listener, e
 		return nil, fmt.Errorf("tailscale: server closed")
 	}
 	s.srv.Logf = s.Logf
-	s.srv.UserLogf = s.Logf
+	s.srv.UserLogf = s.UserLogf
 	ln, err := s.srv.ListenFunnel("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("tailscale: enable funnel on %s: %w (enable Funnel for this node at https://login.tailscale.com/admin/servers; funnel supports tcp on ports 443, 8443 and 10000)", addr, err)
@@ -117,7 +124,7 @@ func (s *Server) ListenTLS(ctx context.Context, addr string) (net.Listener, erro
 		return nil, fmt.Errorf("tailscale: server closed")
 	}
 	s.srv.Logf = s.Logf
-	s.srv.UserLogf = s.Logf
+	s.srv.UserLogf = s.UserLogf
 	ln, err := s.srv.ListenTLS("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("tailscale: listen on %s: %w", addr, err)

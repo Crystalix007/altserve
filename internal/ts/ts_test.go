@@ -20,7 +20,10 @@ func TestNewCreatesStateDir(t *testing.T) {
 		t.Fatalf("tsnet state dir not created: %v", err)
 	}
 	if s.Logf == nil {
-		t.Fatal("Logf must default to a no-op, not nil")
+		t.Fatal("Logf must default to a quiet no-op, not nil")
+	}
+	if s.UserLogf == nil {
+		t.Fatal("UserLogf must default to a logger, not nil (the auth URL goes through it)")
 	}
 	// No live tailnet: Close must be safe on a never-started server.
 	if err := s.Close(); err != nil {

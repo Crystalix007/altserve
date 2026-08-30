@@ -33,6 +33,8 @@ type Options struct {
 	// FunnelOverride, when non-nil, overrides config.FunnelEnabled for this
 	// run only (per-invocation funnel on/off without persisting).
 	FunnelOverride *bool
+	// Verbose re-enables tsnet's full diagnostic logging; quiet by default.
+	Verbose bool
 }
 
 // Control lets a UI (the macOS status-bar tray) drive a running daemon
@@ -141,7 +143,9 @@ func RunWithControl(ctx context.Context, opts Options, ctrl *Control) error {
 	var tsrv *ts.Server
 	if !opts.Local {
 		tsrv = ts.New(cfg, opts.StateDir)
-		tsrv.Logf = log.Printf
+		if opts.Verbose {
+			tsrv.Logf = log.Printf
+		}
 	}
 	resolver := &baseResolver{cfgBase: cfg.BaseURL, tsrv: tsrv}
 

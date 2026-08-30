@@ -40,7 +40,7 @@ user's own Apple ID.
 | `altserve down` | stop the daemon (state kept) |
 | `altserve status` | daemon running? mode, URL, funnel, app count |
 | `altserve init` | create the state dir + default config |
-| `altserve serve [--local] [--port N] [--funnel]` | run the daemon in the foreground; `--funnel[=false]` overrides the configured setting for this run only |
+| `altserve serve [--local] [--port N] [--funnel] [--verbose]` | run the daemon in the foreground; `--funnel[=false]` overrides the configured setting for this run only; `--verbose` re-enables tsnet's full diagnostics |
 | `altserve app add <app.ipa> [--name] [--developer] [--description] [--icon] [--entitlements] [--notes] [--certify-no-secrets]` | register a new app + first build |
 | `altserve app push <app.ipa> [--force] [--notes] [--certify-no-secrets]` | add a new build of an existing app |
 | `altserve app list [--json]` | what's published |
@@ -127,15 +127,19 @@ generated icon; the menu bar works from the plain binary too.
   Tailscale admin console; without it `serve` reports the error and tells you
   where to enable it.
 - **First-run authentication**: by default the daemon authenticates
-  interactively — its first run prints "To authenticate, visit:
-  <https://login.tailscale.com/a/…>" (in the terminal, or in
-  `<state>/logs/daemon.err.log` when started via `up`). Open it once; the node
+  interactively — its first run logs a login URL
+  (<https://login.tailscale.com/a/…>) in the terminal, or in
+  `<state>/logs/daemon.err.log` when started via `up`. Open it once; the node
   key is cached in `<state>/tsnet` and every later launch is automatic. On a
   headless box where you can't open a browser, set `TS_AUTHKEY` (a
   pre-authorized key from the admin console) in the daemon's environment
   instead — e.g. in the LaunchAgent/systemd unit. `TSNET_FORCE_LOGIN=1`
   forces a fresh login; wipe `<state>/tsnet` or delete the node in the admin
   console to re-enroll.
+- **Quiet logs by default**: tsnet's diagnostic chatter is suppressed — the
+  auth link and altserve's own one-liners are all that's logged. Run
+  `serve --verbose` for the full tsnet dump (for a service daemon, add
+  `--verbose` to the unit's arguments).
 - **Entitlements**: AltStore validates `appPermissions` against the IPA and
   refuses to install on mismatch. Privacy keys are extracted automatically; if
   an install fails on entitlements, add them explicitly:
