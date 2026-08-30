@@ -205,3 +205,19 @@ func TestStatus(t *testing.T) {
 		t.Errorf("status --json missing running key: %q", out)
 	}
 }
+
+func TestAppAddCertifyNoSecrets(t *testing.T) {
+	dir := t.TempDir()
+	ipaPath := filepath.Join(t.TempDir(), "cert.ipa")
+	writeFixtureIPA(t, ipaPath, "com.example.cert", "1.0", "1")
+	if _, err := runCLI(t, dir, "app", "add", ipaPath, "--certify-no-secrets"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, dir, "app", "info", "com.example.cert", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"certifiedNoSecrets": true`) {
+		t.Errorf("build not marked certified: %s", out)
+	}
+}

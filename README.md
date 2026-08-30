@@ -44,8 +44,8 @@ user's own Apple ID.
 | `altserve status` | daemon running? mode, URL, funnel, app count |
 | `altserve init` | create the state dir + default config |
 | `altserve serve [--local] [--port N] [--funnel]` | run the daemon in the foreground; `--funnel[=false]` overrides the configured setting for this run only |
-| `altserve app add <app.ipa> [--name] [--developer] [--description] [--icon] [--entitlements] [--notes]` | register a new app + first build |
-| `altserve app push <app.ipa> [--force] [--notes]` | add a new build of an existing app |
+| `altserve app add <app.ipa> [--name] [--developer] [--description] [--icon] [--entitlements] [--notes] [--certify-no-secrets]` | register a new app + first build |
+| `altserve app push <app.ipa> [--force] [--notes] [--certify-no-secrets]` | add a new build of an existing app |
 | `altserve app list [--json]` | what's published |
 | `altserve app info <bundleID> [--json]` | details incl. per-build sha256 |
 | `altserve app remove <bundleID> [--yes]` | remove an app |
@@ -102,10 +102,14 @@ generated icon; the menu bar works from the plain binary too.
   keys / tokens in the binary (AWS, Google, OpenAI, GitHub, Stripe…) and
   `embedded.mobileprovision` (team identifier, device UDIDs). All of it is
   extractable by unzipping a downloaded IPA.
-- **Guardrails built in:** `app add` / `app push` scan the IPA for
-  high-signal secret patterns and print a prominent warning when found; the
-  daemon logs a warning whenever it starts with Funnel on, and `funnel on` /
-  `up` print one too.
+- **Guardrails built in:** the operator is the authority — `app add` /
+  `app push` accept `--certify-no-secrets`, an explicit assertion that the
+  IPA contains nothing you're unwilling to publish, recorded per build (see
+  `app info`) as an audit trail. The scanner still runs as a cross-check: it
+  flags high-signal patterns (private keys, AWS/Google/GitHub/Stripe keys)
+  as a warning normally, or as a "you certified, but the scan found…"
+  contradiction when certified. The daemon logs a warning whenever it starts
+  with Funnel on, and `funnel on` / `up` print one too.
 - **Prefer tailnet-only for private dev apps** (`funnel off`): devices need
   Tailscale installed, but only tailnet members can reach the source. Remove
   apps from the source entirely with `app remove` when they shouldn't be

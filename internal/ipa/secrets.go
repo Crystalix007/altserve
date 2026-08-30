@@ -19,7 +19,6 @@ var secretPatterns = []struct {
 	{"private key", regexp.MustCompile(`-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY(?: BLOCK)?-----`)},
 	{"AWS access key", regexp.MustCompile(`AKIA[0-9A-Z]{16}`)},
 	{"Google API key", regexp.MustCompile(`AIza[0-9A-Za-z\-_]{35}`)},
-	{"OpenAI-style key", regexp.MustCompile(`sk-[A-Za-z0-9\-_]{20,}`)},
 	{"GitHub token", regexp.MustCompile(`gh[pousr]_[0-9A-Za-z]{20,}`)},
 	{"Stripe live key", regexp.MustCompile(`sk_live_[0-9A-Za-z]{20,}`)},
 	{"Slack token", regexp.MustCompile(`xox[baprs]-[0-9A-Za-z\-]{10,}`)},

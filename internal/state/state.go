@@ -61,13 +61,14 @@ func DefaultConfig() Config {
 
 // Build describes a single stored IPA build of an app.
 type Build struct {
-	Version      string    `json:"version"`
-	BuildVersion string    `json:"buildVersion"`
-	MinOSVersion string    `json:"minOSVersion,omitempty"`
-	Date         time.Time `json:"date"`
-	Size         int64     `json:"size"`
-	SHA256       string    `json:"sha256"`
-	Notes        string    `json:"notes,omitempty"`
+	Version            string    `json:"version"`
+	BuildVersion       string    `json:"buildVersion"`
+	MinOSVersion       string    `json:"minOSVersion,omitempty"`
+	Date               time.Time `json:"date"`
+	Size               int64     `json:"size"`
+	SHA256             string    `json:"sha256"`
+	Notes              string    `json:"notes,omitempty"`
+	CertifiedNoSecrets bool      `json:"certifiedNoSecrets,omitempty"`
 }
 
 // App is the registry entry for one app, including all of its builds.

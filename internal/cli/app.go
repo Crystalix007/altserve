@@ -28,6 +28,7 @@ func newAppCmd() *cobra.Command {
 
 func newAppAddCmd() *cobra.Command {
 	var name, developer, subtitle, description, iconPath, entitlements, notes string
+	var certify bool
 	c := &cobra.Command{
 		Use:   "add <app.ipa>",
 		Short: "Add a new app from an IPA",
@@ -71,17 +72,18 @@ func newAppAddCmd() *cobra.Command {
 				}
 			}
 			if err := store.AddBuild(id, state.Build{
-				Version:      ex.Metadata.Version,
-				BuildVersion: ex.Metadata.BuildVersion,
-				MinOSVersion: ex.Metadata.MinimumOSVersion,
-				Date:         time.Now(),
-				Notes:        notes,
+				Version:            ex.Metadata.Version,
+				BuildVersion:       ex.Metadata.BuildVersion,
+				MinOSVersion:       ex.Metadata.MinimumOSVersion,
+				Date:               time.Now(),
+				Notes:              notes,
+				CertifiedNoSecrets: certify,
 			}, args[0], false); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "added %s (%s) v%s (%s)\n",
 				appName, id, ex.Metadata.Version, ex.Metadata.BuildVersion)
-			warnSecrets(cmd, args[0])
+			reportSecrets(cmd, args[0], certify)
 			return nil
 		},
 	}
@@ -92,12 +94,14 @@ func newAppAddCmd() *cobra.Command {
 	c.Flags().StringVar(&iconPath, "icon", "", "icon PNG file (default: largest PNG from IPA)")
 	c.Flags().StringVar(&entitlements, "entitlements", "", "comma-separated entitlements override")
 	c.Flags().StringVar(&notes, "notes", "", "release notes for this build")
+	c.Flags().BoolVar(&certify, "certify-no-secrets", false, "certify that this IPA contains no secrets you are unwilling to publish (recorded on the build)")
 	return c
 }
 
 func newAppPushCmd() *cobra.Command {
 	var force bool
 	var iconPath, notes string
+	var certify bool
 	c := &cobra.Command{
 		Use:   "push <app.ipa>",
 		Short: "Push a new build of an existing app",
@@ -117,11 +121,12 @@ func newAppPushCmd() *cobra.Command {
 				return fmt.Errorf("no app with bundle id %q; add it first with 'altserve app add'", id)
 			}
 			if err := store.AddBuild(id, state.Build{
-				Version:      ex.Metadata.Version,
-				BuildVersion: ex.Metadata.BuildVersion,
-				MinOSVersion: ex.Metadata.MinimumOSVersion,
-				Date:         time.Now(),
-				Notes:        notes,
+				Version:            ex.Metadata.Version,
+				BuildVersion:       ex.Metadata.BuildVersion,
+				MinOSVersion:       ex.Metadata.MinimumOSVersion,
+				Date:               time.Now(),
+				Notes:              notes,
+				CertifiedNoSecrets: certify,
 			}, args[0], force); err != nil {
 				return err
 			}
@@ -138,13 +143,14 @@ func newAppPushCmd() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "pushed %s v%s (%s)\n",
 				app.Name, ex.Metadata.Version, ex.Metadata.BuildVersion)
-			warnSecrets(cmd, args[0])
+			reportSecrets(cmd, args[0], certify)
 			return nil
 		},
 	}
 	c.Flags().BoolVar(&force, "force", false, "replace an existing build with the same version")
 	c.Flags().StringVar(&iconPath, "icon", "", "icon PNG file (only used when the app has no icon yet)")
 	c.Flags().StringVar(&notes, "notes", "", "release notes for this build")
+	c.Flags().BoolVar(&certify, "certify-no-secrets", false, "certify that this IPA contains no secrets you are unwilling to publish (recorded on the build)")
 	return c
 }
 
@@ -241,6 +247,9 @@ func newAppInfoCmd() *cobra.Command {
 				if b.Notes != "" {
 					fmt.Fprintf(w, " %q", b.Notes)
 				}
+				if b.CertifiedNoSecrets {
+					fmt.Fprintf(w, " certified: no secrets")
+				}
 				fmt.Fprintf(w, " sha256 %s\n", b.SHA256)
 			}
 			return nil
@@ -286,20 +295,29 @@ func newAppRemoveCmd() *cobra.Command {
 	return c
 }
 
-// warnSecrets scans the IPA for high-signal secret patterns and prints a
-// prominent warning when any are found. It never fails the command — dev
-// binaries legitimately contain dev credentials — but the note matters when
-// Funnel makes the IPA publicly downloadable.
-func warnSecrets(cmd *cobra.Command, ipaPath string) {
+// reportSecrets scans the IPA for high-signal secret patterns. Without
+// certification the findings are a prominent warning; with
+// --certify-no-secrets they surface as a contradiction — the user's
+// assertion stands, but the machine's disagreement is not hidden. It never
+// fails the command.
+func reportSecrets(cmd *cobra.Command, ipaPath string, certified bool) {
 	findings, err := ipa.ScanSecrets(ipaPath)
 	if err != nil || len(findings) == 0 {
 		return
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), "SECURITY: potential secrets found in this IPA:")
+	if certified {
+		fmt.Fprintln(cmd.OutOrStdout(), "SECURITY: you certified this IPA contains no secrets, but the scan found:")
+	} else {
+		fmt.Fprintln(cmd.OutOrStdout(), "SECURITY: potential secrets found in this IPA:")
+	}
 	for _, f := range findings {
 		fmt.Fprintf(cmd.OutOrStdout(), "  - %s\n", f)
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), "NOTE: with Funnel on, anyone with the source URL can download this IPA.")
+	if certified {
+		fmt.Fprintln(cmd.OutOrStdout(), "NOTE: certification recorded — double-check these findings before publishing.")
+	} else {
+		fmt.Fprintln(cmd.OutOrStdout(), "NOTE: with Funnel on, anyone with the source URL can download this IPA.")
+	}
 }
 
 // resolveIcon returns the icon bytes: the --icon file when given, otherwise
