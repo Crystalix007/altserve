@@ -43,14 +43,14 @@ user's own Apple ID.
 | `altserve down` | stop the daemon (state kept) |
 | `altserve status` | daemon running? mode, URL, funnel, app count |
 | `altserve init` | create the state dir + default config |
-| `altserve serve [--local] [--port N]` | run the daemon in the foreground |
+| `altserve serve [--local] [--port N] [--funnel]` | run the daemon in the foreground; `--funnel[=false]` overrides the configured setting for this run only |
 | `altserve app add <app.ipa> [--name] [--developer] [--description] [--icon] [--entitlements] [--notes]` | register a new app + first build |
 | `altserve app push <app.ipa> [--force] [--notes]` | add a new build of an existing app |
 | `altserve app list [--json]` | what's published |
 | `altserve app info <bundleID> [--json]` | details incl. per-build sha256 |
 | `altserve app remove <bundleID> [--yes]` | remove an app |
 | `altserve daemon install/uninstall/start/stop/status` | launchd / systemd lifecycle |
-| `altserve funnel on/off` | toggle public Funnel (restarts the daemon) |
+| `altserve funnel on/off` | toggle public Funnel persistently (restarts the daemon service) |
 
 Global flags: `--state-dir` (default `~/Library/Application Support/altserve`
 on macOS, `$XDG_DATA_HOME/altserve` elsewhere; `ALTSERVE_STATE_DIR` env wins)

@@ -38,6 +38,7 @@ func newInitCmd() *cobra.Command {
 func newServeCmd() *cobra.Command {
 	var local bool
 	var port int
+	var funnel bool
 	c := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the server in the foreground (used by the daemon service)",
@@ -54,13 +55,23 @@ func newServeCmd() *cobra.Command {
 			if _, err := ensureConfig(store); err != nil {
 				return err
 			}
+			var funnelOverride *bool
+			if cmd.Flags().Changed("funnel") {
+				funnelOverride = &funnel
+			}
 			ctx, stop := signalContext(cmd.Context())
 			defer stop()
-			return daemon.Run(ctx, daemon.Options{StateDir: dir, Local: local, Port: port})
+			return daemon.Run(ctx, daemon.Options{
+				StateDir:       dir,
+				Local:          local,
+				Port:           port,
+				FunnelOverride: funnelOverride,
+			})
 		},
 	}
 	c.Flags().BoolVar(&local, "local", false, "plain HTTP on --port without tailscale (dev/testing)")
 	c.Flags().IntVar(&port, "port", 8080, "local-mode listen port")
+	c.Flags().BoolVar(&funnel, "funnel", false, "serve via public Tailscale Funnel; overrides the configured funnel setting for this run only (does not persist); pass --funnel=false to force tailnet-only")
 	return c
 }
 

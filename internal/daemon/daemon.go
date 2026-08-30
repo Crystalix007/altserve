@@ -30,6 +30,9 @@ type Options struct {
 	StateDir string
 	Local    bool // --local: plain HTTP on Port, no tailscale at all
 	Port     int  // local-mode port (default 8080)
+	// FunnelOverride, when non-nil, overrides config.FunnelEnabled for this
+	// run only (per-invocation funnel on/off without persisting).
+	FunnelOverride *bool
 }
 
 // Status is what the daemon writes to <stateDir>/status.json.
@@ -74,10 +77,15 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer lock.Close()
 
+	funnel := cfg.FunnelEnabled
+	if opts.FunnelOverride != nil {
+		funnel = *opts.FunnelOverride
+	}
+
 	mode := "tailnet"
 	if opts.Local {
 		mode = "local"
-	} else if cfg.FunnelEnabled {
+	} else if funnel {
 		mode = "funnel"
 	}
 
@@ -103,7 +111,7 @@ func Run(ctx context.Context, opts Options) error {
 		if err := tsrv.Up(ctx); err != nil {
 			return err
 		}
-		if cfg.FunnelEnabled {
+		if funnel {
 			ln, err = tsrv.ListenFunnel(ctx, ":443")
 		} else {
 			ln, err = tsrv.ListenTLS(ctx, ":443")
@@ -124,7 +132,7 @@ func Run(ctx context.Context, opts Options) error {
 	status := &Status{
 		Pid:       os.Getpid(),
 		Mode:      mode,
-		Funnel:    cfg.FunnelEnabled,
+		Funnel:    funnel,
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	statusPath := filepath.Join(opts.StateDir, "status.json")
