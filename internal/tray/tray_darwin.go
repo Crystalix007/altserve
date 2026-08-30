@@ -30,7 +30,8 @@ var iconPNG []byte
 // the main goroutine (AppKit requirement).
 func Run(ctx context.Context, opts Options) error {
 	var (
-		statusItem *systray.MenuItem
+		titleItem  *systray.MenuItem
+		liveItem   *systray.MenuItem
 		funnelItem *systray.MenuItem
 		copyURL    *systray.MenuItem
 		openURL    *systray.MenuItem
@@ -41,11 +42,12 @@ func Run(ctx context.Context, opts Options) error {
 	systray.Run(func() {
 		systray.SetIcon(iconPNG)
 		systray.SetTemplateIcon(iconPNG, iconPNG) // monochrome glyph: adapts to dark/light menu bar
-		systray.SetTitle("altserve")
 		systray.SetTooltip("altserve " + opts.Version)
 
-		statusItem = systray.AddMenuItem("starting…", "")
-		statusItem.Disable()
+		titleItem = systray.AddMenuItem("altserve: personal AltStore source", "")
+		titleItem.Disable()
+		liveItem = systray.AddMenuItem("starting…", "")
+		liveItem.Disable()
 		systray.AddSeparator()
 		funnelItem = systray.AddMenuItem("Funnel: …", "Serve to the public internet via Tailscale Funnel")
 		copyURL = systray.AddMenuItem("Copy source URL", "")
@@ -55,7 +57,7 @@ func Run(ctx context.Context, opts Options) error {
 		quitItem = systray.AddMenuItem("Quit altserve", "")
 
 		go handleClicks(opts, funnelItem, copyURL, openURL, openState, quitItem)
-		go refreshLoop(opts, statusItem, funnelItem)
+		go refreshLoop(opts, liveItem, funnelItem)
 		go monitor(opts)
 	}, func() {
 		if opts.Cancel != nil {
@@ -112,27 +114,28 @@ func handleClicks(opts Options, funnelItem, copyURL, openURL, openState, quitIte
 	}()
 }
 
-// refreshLoop keeps the status line and the Funnel toggle label current.
-func refreshLoop(opts Options, statusItem, funnelItem *systray.MenuItem) {
-	refresh(opts, statusItem, funnelItem)
+// refreshLoop keeps the live status line and the Funnel toggle label
+// current. The static title line above them never changes.
+func refreshLoop(opts Options, liveItem, funnelItem *systray.MenuItem) {
+	refresh(opts, liveItem, funnelItem)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for range ticker.C {
-		refresh(opts, statusItem, funnelItem)
+		refresh(opts, liveItem, funnelItem)
 	}
 }
 
-func refresh(opts Options, statusItem, funnelItem *systray.MenuItem) {
+func refresh(opts Options, liveItem, funnelItem *systray.MenuItem) {
 	st, _ := readStatus(filepath.Join(opts.Store.Dir(), "status.json"))
 	if st == nil {
-		statusItem.SetTitle("not serving")
+		liveItem.SetTitle("not serving")
 		return
 	}
 	label := "not serving"
 	if st.URL != "" {
 		label = fmt.Sprintf("%s · %s", st.Mode, strings.TrimSuffix(st.URL, "/"))
 	}
-	statusItem.SetTitle(label)
+	liveItem.SetTitle(label)
 	if st.Funnel {
 		funnelItem.SetTitle("Funnel: on")
 	} else {
