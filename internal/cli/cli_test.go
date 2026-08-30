@@ -221,3 +221,109 @@ func TestAppAddCertifyNoSecrets(t *testing.T) {
 		t.Errorf("build not marked certified: %s", out)
 	}
 }
+
+// writeSeededIPA builds a fixture IPA (binary-plist Info.plist) that also
+// contains a private key block.
+func writeSeededIPA(t *testing.T, path, bundleID, version, build string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := plist.Marshal(map[string]any{
+		"CFBundleIdentifier":         bundleID,
+		"CFBundleShortVersionString": version,
+		"CFBundleVersion":            build,
+		"CFBundleDisplayName":        "T",
+	}, plist.BinaryFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("Payload/T.app/Info.plist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	w, err = zw.Create("Payload/T.app/keys.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("-----BEGIN PRIVATE KEY-----\nMIIEvQ==\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setFunnelConfig(t *testing.T, dir string, on bool) {
+	t.Helper()
+	store, err := state.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveConfig(state.Config{
+		SourceName:    "t",
+		SourceID:      "com.t",
+		FunnelEnabled: on,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAppPushPrivateSkipsCeremony: with Funnel off (tailnet-only), a push of
+// a seeded IPA succeeds without warnings or certification.
+func TestAppPushPrivateSkipsCeremony(t *testing.T) {
+	dir := t.TempDir()
+	setFunnelConfig(t, dir, false)
+	ipa1 := filepath.Join(t.TempDir(), "seedy1.ipa")
+	ipa2 := filepath.Join(t.TempDir(), "seedy2.ipa")
+	writeSeededIPA(t, ipa1, "com.example.priv", "1.0", "1")
+	writeSeededIPA(t, ipa2, "com.example.priv", "2.0", "2")
+	if _, err := runCLI(t, dir, "app", "add", ipa1); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, dir, "app", "push", ipa2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "SECURITY") {
+		t.Errorf("private push should have no security ceremony:\n%s", out)
+	}
+}
+
+// TestAppPushPublicBlocksSecrets: with Funnel on, a push of a seeded IPA is
+// refused without certification and succeeds with --certify-no-secrets.
+func TestAppPushPublicBlocksSecrets(t *testing.T) {
+	dir := t.TempDir()
+	setFunnelConfig(t, dir, true)
+	ipa1 := filepath.Join(t.TempDir(), "seedy1.ipa")
+	ipa2 := filepath.Join(t.TempDir(), "seedy2.ipa")
+	writeSeededIPA(t, ipa1, "com.example.pub", "1.0", "1")
+	writeSeededIPA(t, ipa2, "com.example.pub", "2.0", "2")
+	// The add itself must be certified: the source is public and the IPA
+	// contains secrets.
+	if _, err := runCLI(t, dir, "app", "add", ipa1, "--certify-no-secrets"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, dir, "app", "push", ipa2)
+	if err == nil {
+		t.Fatalf("expected refusal without certification, got:\n%s", out)
+	}
+	if !strings.Contains(out, "certify-no-secrets") {
+		t.Errorf("refusal should point at the flag:\n%s", out)
+	}
+	out, err = runCLI(t, dir, "app", "push", ipa2, "--certify-no-secrets")
+	if err != nil {
+		t.Fatalf("certified push should succeed, got: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "certified") {
+		t.Errorf("certified push should surface the contradiction:\n%s", out)
+	}
+}

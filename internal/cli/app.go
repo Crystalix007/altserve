@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/michaelkuc6/alt-serve/internal/daemon"
 	"github.com/michaelkuc6/alt-serve/internal/ipa"
 	"github.com/michaelkuc6/alt-serve/internal/state"
 )
@@ -45,6 +47,9 @@ func newAppAddCmd() *cobra.Command {
 			}
 			if _, err := store.GetApp(id); err == nil {
 				return fmt.Errorf("app %q already exists; use 'altserve app push' to add a build", id)
+			}
+			if err := checkSecrets(cmd, args[0], certify, publicServing(store)); err != nil {
+				return err
 			}
 			appName := ex.Metadata.Name
 			if name != "" {
@@ -83,7 +88,6 @@ func newAppAddCmd() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "added %s (%s) v%s (%s)\n",
 				appName, id, ex.Metadata.Version, ex.Metadata.BuildVersion)
-			reportSecrets(cmd, args[0], certify)
 			return nil
 		},
 	}
@@ -94,7 +98,7 @@ func newAppAddCmd() *cobra.Command {
 	c.Flags().StringVar(&iconPath, "icon", "", "icon PNG file (default: largest PNG from IPA)")
 	c.Flags().StringVar(&entitlements, "entitlements", "", "comma-separated entitlements override")
 	c.Flags().StringVar(&notes, "notes", "", "release notes for this build")
-	c.Flags().BoolVar(&certify, "certify-no-secrets", false, "certify that this IPA contains no secrets you are unwilling to publish (recorded on the build)")
+	c.Flags().BoolVar(&certify, "certify-no-secrets", false, "certify that this IPA contains no secrets you are unwilling to publish (recorded on the build; required to override scan findings on a public source)")
 	return c
 }
 
@@ -120,6 +124,9 @@ func newAppPushCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("no app with bundle id %q; add it first with 'altserve app add'", id)
 			}
+			if err := checkSecrets(cmd, args[0], certify, publicServing(store)); err != nil {
+				return err
+			}
 			if err := store.AddBuild(id, state.Build{
 				Version:            ex.Metadata.Version,
 				BuildVersion:       ex.Metadata.BuildVersion,
@@ -143,14 +150,13 @@ func newAppPushCmd() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "pushed %s v%s (%s)\n",
 				app.Name, ex.Metadata.Version, ex.Metadata.BuildVersion)
-			reportSecrets(cmd, args[0], certify)
 			return nil
 		},
 	}
 	c.Flags().BoolVar(&force, "force", false, "replace an existing build with the same version")
 	c.Flags().StringVar(&iconPath, "icon", "", "icon PNG file (only used when the app has no icon yet)")
 	c.Flags().StringVar(&notes, "notes", "", "release notes for this build")
-	c.Flags().BoolVar(&certify, "certify-no-secrets", false, "certify that this IPA contains no secrets you are unwilling to publish (recorded on the build)")
+	c.Flags().BoolVar(&certify, "certify-no-secrets", false, "certify that this IPA contains no secrets you are unwilling to publish (recorded on the build; required to override scan findings on a public source)")
 	return c
 }
 
@@ -295,29 +301,60 @@ func newAppRemoveCmd() *cobra.Command {
 	return c
 }
 
-// reportSecrets scans the IPA for high-signal secret patterns. Without
-// certification the findings are a prominent warning; with
-// --certify-no-secrets they surface as a contradiction — the user's
-// assertion stands, but the machine's disagreement is not hidden. It never
-// fails the command.
-func reportSecrets(cmd *cobra.Command, ipaPath string, certified bool) {
+// publicServing reports whether pushes are effectively public: the live
+// daemon's funnel state when one is running (covers 'serve --funnel'
+// transient runs), else the persisted config.
+func publicServing(store *state.Store) bool {
+	alive := daemon.ForegroundPid(store.Dir()) != 0
+	if !alive {
+		if s, err := daemon.ServiceRunning(); err == nil {
+			alive = s
+		}
+	}
+	if alive {
+		if st, err := readStatus(filepath.Join(store.Dir(), "status.json")); err == nil {
+			return st.Funnel
+		}
+	}
+	cfg, err := store.Config()
+	if err != nil {
+		return false
+	}
+	return cfg.FunnelEnabled
+}
+
+// checkSecrets enforces the reachability-aware secret policy:
+//
+//   - private source (tailnet-only): no ceremony — the scan is skipped and
+//     certification is never needed.
+//   - public source (Funnel on): the scan runs; high-signal findings block
+//     the push unless the operator certifies with --certify-no-secrets, in
+//     which case the contradiction is surfaced but the assertion stands.
+//
+// It must be called before any state mutation so a blocked push leaves the
+// registry untouched.
+func checkSecrets(cmd *cobra.Command, ipaPath string, certified, public bool) error {
+	if !public {
+		return nil
+	}
 	findings, err := ipa.ScanSecrets(ipaPath)
 	if err != nil || len(findings) == 0 {
-		return
+		return nil
 	}
-	if certified {
-		fmt.Fprintln(cmd.OutOrStdout(), "SECURITY: you certified this IPA contains no secrets, but the scan found:")
-	} else {
-		fmt.Fprintln(cmd.OutOrStdout(), "SECURITY: potential secrets found in this IPA:")
+	if !certified {
+		fmt.Fprintln(cmd.OutOrStdout(), "SECURITY: refusing push — the source is publicly reachable (Funnel on) and this IPA contains:")
+		for _, f := range findings {
+			fmt.Fprintf(cmd.OutOrStdout(), "  - %s\n", f)
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), "Remove the secrets, or push with --certify-no-secrets to record that you accept the exposure.")
+		return errors.New("potential secrets in a publicly reachable IPA; use --certify-no-secrets to override")
 	}
+	fmt.Fprintln(cmd.OutOrStdout(), "SECURITY: you certified this IPA contains no secrets, but the scan found:")
 	for _, f := range findings {
 		fmt.Fprintf(cmd.OutOrStdout(), "  - %s\n", f)
 	}
-	if certified {
-		fmt.Fprintln(cmd.OutOrStdout(), "NOTE: certification recorded — double-check these findings before publishing.")
-	} else {
-		fmt.Fprintln(cmd.OutOrStdout(), "NOTE: with Funnel on, anyone with the source URL can download this IPA.")
-	}
+	fmt.Fprintln(cmd.OutOrStdout(), "NOTE: certification recorded — double-check these findings before publishing.")
+	return nil
 }
 
 // resolveIcon returns the icon bytes: the --icon file when given, otherwise

@@ -102,14 +102,17 @@ generated icon; the menu bar works from the plain binary too.
   keys / tokens in the binary (AWS, Google, OpenAI, GitHub, Stripe…) and
   `embedded.mobileprovision` (team identifier, device UDIDs). All of it is
   extractable by unzipping a downloaded IPA.
-- **Guardrails built in:** the operator is the authority — `app add` /
-  `app push` accept `--certify-no-secrets`, an explicit assertion that the
-  IPA contains nothing you're unwilling to publish, recorded per build (see
-  `app info`) as an audit trail. The scanner still runs as a cross-check: it
-  flags high-signal patterns (private keys, AWS/Google/GitHub/Stripe keys)
-  as a warning normally, or as a "you certified, but the scan found…"
-  contradiction when certified. The daemon logs a warning whenever it starts
-  with Funnel on, and `funnel on` / `up` print one too.
+- **Reachability-gated guardrails:** with Funnel **off** (tailnet-only),
+  `app add` / `app push` run no secret ceremony at all — IPAs are visible
+  only to tailnet peers, so the scan is noise. With Funnel **on** (public),
+  the scan runs and high-signal findings (private keys,
+  AWS/Google/GitHub/Stripe…) **block the push** unless you pass
+  `--certify-no-secrets` — an explicit assertion recorded per build (see
+  `app info`) as an audit trail; a certified-but-flagged IPA still prints
+  the "you certified, but the scan found…" contradiction. The effective
+  mode comes from the running daemon (so `serve --funnel` counts) or the
+  persisted config. The daemon also logs a warning when it starts with
+  Funnel on, and `funnel on` / `up` print one.
 - **Prefer tailnet-only for private dev apps** (`funnel off`): devices need
   Tailscale installed, but only tailnet members can reach the source. Remove
   apps from the source entirely with `app remove` when they shouldn't be
