@@ -110,6 +110,9 @@ func newFunnelCmd() *cobra.Command {
 			if err := store.SaveConfig(cfg); err != nil {
 				return err
 			}
+			if on {
+				fmt.Fprintln(cmd.OutOrStdout(), "WARNING: Funnel makes the source and all IPAs publicly downloadable by anyone with the URL.")
+			}
 			service, err := daemon.ServiceRunning()
 			if err != nil {
 				return err
@@ -169,6 +172,9 @@ func newUpCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "Source URL: %s\n", sourceURL)
 			qrterminal.GenerateHalfBlock(sourceURL, qrterminal.M, cmd.OutOrStdout())
 			fmt.Fprintln(cmd.OutOrStdout(), "add this source in AltStore")
+			if st, _ := readStatus(filepath.Join(dir, "status.json")); st != nil && st.Funnel {
+				fmt.Fprintln(cmd.OutOrStdout(), "WARNING: Funnel is on — the source and its IPAs are publicly downloadable by anyone with the URL.")
+			}
 			return nil
 		},
 	}

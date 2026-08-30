@@ -81,6 +81,7 @@ func newAppAddCmd() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "added %s (%s) v%s (%s)\n",
 				appName, id, ex.Metadata.Version, ex.Metadata.BuildVersion)
+			warnSecrets(cmd, args[0])
 			return nil
 		},
 	}
@@ -137,6 +138,7 @@ func newAppPushCmd() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "pushed %s v%s (%s)\n",
 				app.Name, ex.Metadata.Version, ex.Metadata.BuildVersion)
+			warnSecrets(cmd, args[0])
 			return nil
 		},
 	}
@@ -282,6 +284,22 @@ func newAppRemoveCmd() *cobra.Command {
 	}
 	c.Flags().BoolVar(&yes, "yes", false, "skip the confirmation prompt")
 	return c
+}
+
+// warnSecrets scans the IPA for high-signal secret patterns and prints a
+// prominent warning when any are found. It never fails the command — dev
+// binaries legitimately contain dev credentials — but the note matters when
+// Funnel makes the IPA publicly downloadable.
+func warnSecrets(cmd *cobra.Command, ipaPath string) {
+	findings, err := ipa.ScanSecrets(ipaPath)
+	if err != nil || len(findings) == 0 {
+		return
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), "SECURITY: potential secrets found in this IPA:")
+	for _, f := range findings {
+		fmt.Fprintf(cmd.OutOrStdout(), "  - %s\n", f)
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), "NOTE: with Funnel on, anyone with the source URL can download this IPA.")
 }
 
 // resolveIcon returns the icon bytes: the --icon file when given, otherwise

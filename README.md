@@ -91,6 +91,28 @@ menu-bar icon with:
 `make app` builds a proper `altserve.app` (LSUIElement, no Dock icon) with a
 generated icon; the menu bar works from the plain binary too.
 
+## Security
+
+- **Funnel = public.** With Funnel enabled, `https://<hostname>.<tailnet>.ts.net/`
+  is reachable from anywhere on the internet. The URL is the only gate: the
+  AltStore source protocol has no authentication, so anyone with the URL can
+  fetch `/source.json` and download **every IPA** in the source. Treat the URL
+  as a capability token — don't share it.
+- **IPAs can leak secrets.** Apps commonly embed credentials: hardcoded API
+  keys / tokens in the binary (AWS, Google, OpenAI, GitHub, Stripe…) and
+  `embedded.mobileprovision` (team identifier, device UDIDs). All of it is
+  extractable by unzipping a downloaded IPA.
+- **Guardrails built in:** `app add` / `app push` scan the IPA for
+  high-signal secret patterns and print a prominent warning when found; the
+  daemon logs a warning whenever it starts with Funnel on, and `funnel on` /
+  `up` print one too.
+- **Prefer tailnet-only for private dev apps** (`funnel off`): devices need
+  Tailscale installed, but only tailnet members can reach the source. Remove
+  apps from the source entirely with `app remove` when they shouldn't be
+  published at all.
+- **Default posture:** Funnel is off by default (`funnelEnabled` absent from
+  config); enabling it is always an explicit act.
+
 ## Limitations & troubleshooting
 
 - **Free Apple ID quotas**: at most **3 installed apps** per device, **10 app

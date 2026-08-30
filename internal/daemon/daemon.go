@@ -134,6 +134,9 @@ func RunWithControl(ctx context.Context, opts Options, ctrl *Control) error {
 	if opts.FunnelOverride != nil {
 		funnel = *opts.FunnelOverride
 	}
+	if funnel && !opts.Local {
+		log.Printf("altserve: WARNING: Funnel is ON — /source.json and every stored IPA are publicly downloadable by anyone with the URL")
+	}
 
 	var tsrv *ts.Server
 	if !opts.Local {
