@@ -81,3 +81,36 @@ func TestScanSecretsNotAZip(t *testing.T) {
 		t.Fatal("expected error for non-zip input")
 	}
 }
+
+func TestReadBoundedRejectsOversized(t *testing.T) {
+	path := writeTestIPA(t, map[string]string{
+		"Payload/T.app/big.bin": strings.Repeat("A", 100*1024),
+	})
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(f, fi.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBounded(zr.File[0], 4096); err == nil {
+		t.Fatal("expected oversized entry to be rejected before decompression")
+	}
+}
+
+func TestMetadataCaps(t *testing.T) {
+	if got := truncateString("abcdef", 3); got != "abc" {
+		t.Errorf("truncateString = %q, want abc", got)
+	}
+	long := strings.Repeat("x", 9000)
+	pr := capPrivacy(map[string]string{"k": long})
+	if len(pr["k"]) != 4096 {
+		t.Errorf("privacy value not capped: %d bytes", len(pr["k"]))
+	}
+}

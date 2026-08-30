@@ -342,3 +342,33 @@ func TestUnknownRoute(t *testing.T) {
 		t.Fatal("404 body has no error field")
 	}
 }
+
+func TestIconRequiresRegisteredApp(t *testing.T) {
+	// An unregistered bundle id must 404 even if a stray icon.png exists in
+	// the state dir.
+	st := newTestStore(t)
+	srv := httptest.NewServer(New(st, Options{}))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/icons/com.example.nope.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("icon for unregistered app: got %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestSourceNoStore(t *testing.T) {
+	st := newTestStore(t)
+	srv := httptest.NewServer(New(st, Options{}))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/source.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("source.json Cache-Control = %q, want no-store", cc)
+	}
+}

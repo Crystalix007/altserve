@@ -107,7 +107,7 @@ func newFunnelCmd() *cobra.Command {
 				return err
 			}
 			cfg.FunnelEnabled = on
-			if err := store.SaveConfig(cfg); err != nil {
+			if err := store.WithLock(func() error { return store.SaveConfig(cfg) }); err != nil {
 				return err
 			}
 			if on {

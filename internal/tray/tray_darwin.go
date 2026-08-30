@@ -11,6 +11,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,14 +89,14 @@ func handleClicks(opts Options, funnelItem, copyURL, openURL, openState, quitIte
 	}()
 	go func() {
 		for range copyURL.ClickedCh {
-			if u := sourceURL(opts.Store); u != "" {
+			if u := sourceURL(opts.Store); safeURL(u) {
 				copyToClipboard(u)
 			}
 		}
 	}()
 	go func() {
 		for range openURL.ClickedCh {
-			if u := sourceURL(opts.Store); u != "" {
+			if u := sourceURL(opts.Store); safeURL(u) {
 				_ = exec.Command("open", u).Run()
 			}
 		}
@@ -140,7 +141,7 @@ func refresh(opts Options, liveItem, funnelItem *systray.MenuItem) {
 	if st.URL != "" {
 		label = fmt.Sprintf("%s · %s", st.Mode, strings.TrimSuffix(st.URL, "/"))
 	}
-	liveItem.SetTitle(label)
+	liveItem.SetTitle(cleanLabel(label))
 	if st.Funnel {
 		funnelItem.SetTitle("Funnel: on")
 	} else {
@@ -160,6 +161,24 @@ func copyToClipboard(s string) {
 	cmd := exec.Command("pbcopy")
 	cmd.Stdin = strings.NewReader(s)
 	_ = cmd.Run()
+}
+
+// safeURL gates the tray's open/copy actions on http(s): a crafted
+// status.json must not be able to launch arbitrary URL schemes in the
+// operator's GUI session.
+func safeURL(u string) bool {
+	p, err := url.Parse(u)
+	return err == nil && (p.Scheme == "http" || p.Scheme == "https")
+}
+
+// cleanLabel strips control characters from strings shown in the menu.
+func cleanLabel(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func readStatus(path string) (*daemon.Status, error) {

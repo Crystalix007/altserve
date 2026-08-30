@@ -19,6 +19,15 @@ const (
 // "<binPath> serve --state-dir <stateDir>": a launchd LaunchAgent on macOS,
 // a systemd user unit on Linux. It errors on unsupported platforms.
 func Install(binPath, stateDir string) error {
+	// The unit files interpolate these paths verbatim (XML for launchd, INI
+	// for systemd); control characters could inject directives or break the
+	// file, so refuse rather than write a malformed unit.
+	if err := validateUnitPath("binary path", binPath); err != nil {
+		return err
+	}
+	if err := validateUnitPath("state dir", stateDir); err != nil {
+		return err
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		return installLaunchd(binPath, stateDir)
@@ -176,10 +185,10 @@ func installLaunchd(binPath, stateDir string) error {
 `, launchdLabel, binPath, stateDir,
 		filepath.Join(stateDir, "logs", "daemon.log"),
 		filepath.Join(stateDir, "logs", "daemon.err.log"))
-	if err := os.MkdirAll(filepath.Join(stateDir, "logs"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(stateDir, "logs"), 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(plist, []byte(unit), 0o644); err != nil {
+	if err := os.WriteFile(plist, []byte(unit), 0o600); err != nil {
 		return err
 	}
 	return bootstrapLaunchd()
@@ -247,7 +256,7 @@ RestartSec=3
 [Install]
 WantedBy=default.target
 `, binPath, stateDir)
-	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
+	if err := os.WriteFile(unitPath, []byte(unit), 0o600); err != nil {
 		return err
 	}
 	if err := runCombined("systemctl", "--user", "daemon-reload"); err != nil {
@@ -275,6 +284,17 @@ func runCombined(name string, args ...string) error {
 	out, err := exec.Command(name, args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("daemon: %s %s: %w: %s", name, strings.Join(args, " "), err, out)
+	}
+	return nil
+}
+
+// validateUnitPath rejects paths with control characters before they are
+// interpolated into a launchd plist or systemd unit.
+func validateUnitPath(label, p string) error {
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("daemon: %s %q contains control characters; refusing to write a service unit", label, p)
+		}
 	}
 	return nil
 }

@@ -50,13 +50,16 @@ type Server struct {
 func New(cfg state.Config, stateDir string) *Server {
 	dir := filepath.Join(stateDir, "tsnet")
 	quiet := func(string, ...any) {}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return &Server{
 			Logf:     quiet,
 			UserLogf: log.Printf,
 			setup:    fmt.Errorf("tailscale: create state dir %s: %w", dir, err),
 		}
 	}
+	// Harden a pre-existing dir; tsnet skips its own 0700 hardening when the
+	// dir is not named "tailscale", so altserve must own the mode.
+	_ = os.Chmod(dir, 0o700)
 	return &Server{
 		Logf:     quiet,
 		UserLogf: log.Printf,

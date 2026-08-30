@@ -116,6 +116,14 @@ generated icon; the menu bar works from the plain binary too.
   published at all.
 - **Default posture:** Funnel is off by default (`funnelEnabled` absent from
   config); enabling it is always an explicit act.
+- **Local hardening:** the state dir tree is created `0700` and files `0600`
+  (IPAs, metadata, logs, and the tsnet node state are operator-only); the
+  HTTP server sets connection timeouts to blunt slowloris/connection
+  exhaustion on the public listener; `/source.json` and `/healthz` are
+  served `Cache-Control: no-store`; pushed IPAs and icons are served
+  symlink-contained (a compromised state dir can't turn local files into
+  public downloads); the daemon and CLI validate `baseURL` and service-unit
+  paths before use.
 
 ## Limitations & troubleshooting
 

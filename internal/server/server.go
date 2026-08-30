@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/michaelkuc6/alt-serve/internal/source"
@@ -86,20 +88,26 @@ func (s *server) baseURL(r *http.Request) string {
 func (s *server) serveSource(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.store.Config()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		log.Printf("altserve: source: config: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
 	apps, err := s.store.Apps()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		log.Printf("altserve: source: apps: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
 	data, err := source.Encode(source.Build(cfg, apps, s.baseURL(r)))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		log.Printf("altserve: source: encode: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
+	// no-store: a caching intermediary must never serve a stale or poisoned
+	// /source.json (the URL generation depends on the request Host).
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Write(data)
 }
 
@@ -117,6 +125,7 @@ func (s *server) serveHealthz(w http.ResponseWriter, r *http.Request) {
 		n = len(apps)
 	}
 	cfg, _ := s.store.Config()
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, healthz{
 		OK:     true,
 		Apps:   n,
@@ -126,17 +135,28 @@ func (s *server) serveHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) serveIcon(w http.ResponseWriter, r *http.Request, bundleID string) {
+	if _, err := s.store.GetApp(bundleID); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "icon not found"})
+		return
+	}
 	iconPath := s.store.IconPath(bundleID)
 	if iconPath == "" {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "icon not found"})
 		return
 	}
-	if _, err := os.Stat(iconPath); err != nil {
+	f, err := s.openContained(iconPath)
+	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "icon not found"})
 		return
 	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
 	w.Header().Set("Content-Type", "image/png")
-	http.ServeFile(w, r, iconPath)
+	http.ServeContent(w, r, "icon.png", info.ModTime(), f)
 }
 
 func (s *server) serveIPA(w http.ResponseWriter, r *http.Request, bundleID, segment string) {
@@ -145,7 +165,7 @@ func (s *server) serveIPA(w http.ResponseWriter, r *http.Request, bundleID, segm
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "app not found"})
 		return
 	}
-	f, err := os.Open(ipaPath)
+	f, err := s.openContained(ipaPath)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "app not found"})
 		return
@@ -153,11 +173,29 @@ func (s *server) serveIPA(w http.ResponseWriter, r *http.Request, bundleID, segm
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, "app.ipa", info.ModTime(), f)
+}
+
+// openContained opens path refusing symlinks that resolve outside the state
+// dir: a compromised state dir must not be able to turn arbitrary
+// operator-readable files into public downloads over the funnel.
+func (s *server) openContained(path string) (*os.File, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	base := s.store.Dir()
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
+	}
+	if real != base && !strings.HasPrefix(real, base+string(os.PathSeparator)) {
+		return nil, fmt.Errorf("refusing to serve %s: resolves outside the state dir", path)
+	}
+	return os.Open(real)
 }
 
 func (s *server) serveIndex(w http.ResponseWriter, r *http.Request) {

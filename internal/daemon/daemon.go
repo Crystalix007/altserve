@@ -15,6 +15,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -119,6 +120,12 @@ func RunWithControl(ctx context.Context, opts Options, ctrl *Control) error {
 	if err != nil {
 		return fmt.Errorf("daemon: read config: %w", err)
 	}
+	if cfg.BaseURL != "" {
+		u, perr := url.Parse(cfg.BaseURL)
+		if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("daemon: config baseURL %q is not an absolute http(s) URL", cfg.BaseURL)
+		}
+	}
 	if cfg.SourceName == "" {
 		cfg = state.DefaultConfig()
 		if err := store.SaveConfig(cfg); err != nil {
@@ -155,7 +162,7 @@ func RunWithControl(ctx context.Context, opts Options, ctrl *Control) error {
 	})
 
 	pidPath := filepath.Join(opts.StateDir, "daemon.pid")
-	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o644); err != nil {
+	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
 		return fmt.Errorf("daemon: write pid file: %w", err)
 	}
 	defer os.Remove(pidPath)
@@ -175,7 +182,7 @@ func RunWithControl(ctx context.Context, opts Options, ctrl *Control) error {
 		data, err := json.MarshalIndent(status, "", "  ")
 		statusMu.Unlock()
 		if err == nil {
-			_ = os.WriteFile(statusPath, append(data, '\n'), 0o644)
+			_ = atomicFileWrite(statusPath, append(data, '\n'))
 		}
 	}
 	updateMode := func(mode string, f bool) {
@@ -207,8 +214,9 @@ func RunWithControl(ctx context.Context, opts Options, ctrl *Control) error {
 		}
 		updateMode("local", false)
 		writeStatus()
+		log.Printf("altserve: WARNING: local mode binds :%d on all interfaces with no authentication — the source and all IPAs are reachable by anyone on the connected network", opts.Port)
 		log.Printf("altserve: serving (local mode)")
-		httpServer := &http.Server{Handler: handler}
+		httpServer := newHTTPServer(handler)
 		serveErr := make(chan error, 1)
 		go func() { serveErr <- httpServer.Serve(ln) }()
 		select {
@@ -236,6 +244,16 @@ func RunWithControl(ctx context.Context, opts Options, ctrl *Control) error {
 	ctrl.funnel = funnel
 	ctrl.mu.Unlock()
 
+	// Publish the intended mode before joining the tailnet: the CLI's
+	// secret-scan gate (publicServing) reads status.json, and 'serve
+	// --funnel' must not look private during the join window.
+	m := "tailnet"
+	if funnel {
+		m = "funnel"
+	}
+	updateMode(m, funnel)
+	writeStatus()
+
 	if err := tsrv.Up(ctx); err != nil {
 		close(stopTicker)
 		return err
@@ -251,7 +269,7 @@ func RunWithControl(ctx context.Context, opts Options, ctrl *Control) error {
 			close(stopTicker)
 			return err
 		}
-		httpServer := &http.Server{Handler: handler}
+		httpServer := newHTTPServer(handler)
 		serveErr := make(chan error, 1)
 		go func(hs *http.Server, l net.Listener) { serveErr <- hs.Serve(l) }(httpServer, ln)
 
@@ -291,15 +309,44 @@ func RunWithControl(ctx context.Context, opts Options, ctrl *Control) error {
 	}
 }
 
-// baseResolver memoizes the resolved base URL. In ts mode the first
-// successful FunnelURL lookup is cached; while the node is still connecting
-// it returns "" so the HTTP layer falls back to request-derived URLs.
+// newHTTPServer builds the HTTP server with connection timeouts: the Funnel
+// listener is reachable from the public internet, and with zero timeouts a
+// client could hold connections open indefinitely (slowloris / connection
+// exhaustion). WriteTimeout is generous so multi-hundred-MB IPA downloads
+// stream to completion.
+func newHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+}
+
+// atomicFileWrite writes data to path via a private temp file + rename, so
+// status.json is never observed torn by readers.
+func atomicFileWrite(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// baseResolver memoizes the resolved base URL for a short TTL. In ts mode the
+// funnel URL is re-resolved periodically so a node rename or re-enrollment
+// (new DNS name) doesn't leave status.json and source.json pointing at a
+// stale host forever; while the node is still connecting it returns "" so the
+// HTTP layer falls back to request-derived URLs.
 type baseResolver struct {
 	cfgBase string // explicit override from config
 	tsrv    *ts.Server
 
-	mu     sync.Mutex
-	cached string
+	mu       sync.Mutex
+	cached   string
+	cachedAt time.Time
 }
 
 func (r *baseResolver) resolve() string {
@@ -311,11 +358,12 @@ func (r *baseResolver) resolve() string {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.cached != "" {
+	if r.cached != "" && time.Since(r.cachedAt) < 30*time.Second {
 		return r.cached
 	}
-	if u, err := r.tsrv.FunnelURL(context.Background()); err == nil {
+	if u, err := r.tsrv.FunnelURL(context.Background()); err == nil && u != "" {
 		r.cached = u
+		r.cachedAt = time.Now()
 	}
 	return r.cached
 }

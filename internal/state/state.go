@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -96,9 +97,11 @@ func Open(dir string) (*Store, error) {
 	if dir == "" {
 		return nil, errors.New("state: empty state dir")
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "apps"), 0o755); err != nil {
+	if err := privateDir(filepath.Join(dir, "apps")); err != nil {
 		return nil, fmt.Errorf("state: create %s: %w", dir, err)
 	}
+	// Harden pre-existing trees created by older versions with looser modes.
+	_ = os.Chmod(dir, 0o700)
 	return &Store{dir: dir}, nil
 }
 
@@ -141,8 +144,17 @@ func (s *Store) Config() (Config, error) {
 	return c, nil
 }
 
-// SaveConfig persists the config atomically.
+// SaveConfig persists the config atomically. BaseURL, when set, must be an
+// absolute http(s) URL: it flows into every downloadURL/iconURL served by
+// /source.json and into the tray's "open" command, so arbitrary schemes are
+// rejected here.
 func (s *Store) SaveConfig(c Config) error {
+	if c.BaseURL != "" {
+		u, err := url.Parse(c.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("state: baseURL %q is not an absolute http(s) URL", c.BaseURL)
+		}
+	}
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
@@ -163,7 +175,7 @@ func (s *Store) Apps() ([]*App, error) {
 		}
 		app, err := s.GetApp(e.Name())
 		if err != nil {
-			return nil, err
+			continue // corrupt or leftover dir (e.g. crash between MkdirAll and writeMeta): don't take the whole source down
 		}
 		apps = append(apps, app)
 	}
@@ -210,7 +222,7 @@ func (s *Store) AddApp(a *App) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "builds"), 0o755); err != nil {
+	if err := privateDir(filepath.Join(dir, "builds")); err != nil {
 		return err
 	}
 	if a.Builds == nil {
@@ -264,6 +276,17 @@ func (s *Store) AddBuild(bundleID string, b Build, ipaPath string, overwrite boo
 	if err != nil {
 		return err
 	}
+	// sanitize can alias distinct raw values to one segment; reject a segment
+	// that would collide with a different registered build's location.
+	for _, existing := range app.Builds {
+		seg2, err := BuildSegment(existing.Version, existing.BuildVersion)
+		if err != nil {
+			continue
+		}
+		if seg2 == seg && (existing.Version != b.Version || existing.BuildVersion != b.BuildVersion) {
+			return fmt.Errorf("state: build segment %q for app %q collides with existing build %s (%s) after sanitization", seg, bundleID, existing.Version, existing.BuildVersion)
+		}
+	}
 	dir, err := s.appDir(bundleID)
 	if err != nil {
 		return err
@@ -283,7 +306,7 @@ func (s *Store) AddBuild(bundleID string, b Build, ipaPath string, overwrite boo
 			b.Version, b.BuildVersion, bundleID)
 	}
 
-	if err := os.MkdirAll(buildDir, 0o755); err != nil {
+	if err := privateDir(buildDir); err != nil {
 		return err
 	}
 	if err := copyFile(ipaPath, dest); err != nil {
@@ -544,7 +567,7 @@ func (s *Store) writeMeta(a *App) error {
 // renames it into place.
 func atomicWrite(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := privateDir(dir); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, ".tmp-*")
@@ -555,8 +578,8 @@ func atomicWrite(path string, data []byte) error {
 	defer func() {
 		if f != nil {
 			f.Close()
-			os.Remove(tmp)
 		}
+		os.Remove(tmp) // no-op after a successful rename
 	}()
 	if _, err := f.Write(data); err != nil {
 		return err
@@ -568,7 +591,7 @@ func atomicWrite(path string, data []byte) error {
 		return err
 	}
 	f = nil
-	if err := os.Chmod(tmp, 0o644); err != nil {
+	if err := os.Chmod(tmp, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -581,6 +604,9 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
+	if err := privateDir(filepath.Dir(dst)); err != nil {
+		return err
+	}
 	out, err := os.CreateTemp(filepath.Dir(dst), ".tmp-*")
 	if err != nil {
 		return err
@@ -589,8 +615,8 @@ func copyFile(src, dst string) error {
 	defer func() {
 		if out != nil {
 			out.Close()
-			os.Remove(tmp)
 		}
+		os.Remove(tmp) // no-op after a successful rename
 	}()
 	if _, err := io.Copy(out, in); err != nil {
 		return err
@@ -602,8 +628,18 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	out = nil
-	if err := os.Chmod(tmp, 0o644); err != nil {
+	if err := os.Chmod(tmp, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+// privateDir creates dir with mode 0700 and hardens it if it already exists,
+// so the state tree — IPAs, metadata, and the tsnet node state — stays
+// readable only by the operator on multi-user machines.
+func privateDir(path string) error {
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o700)
 }

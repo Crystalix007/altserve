@@ -42,10 +42,10 @@ func redirectAppLogs() {
 		return
 	}
 	logsDir := filepath.Join(dir, "logs")
-	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
 		return
 	}
-	f, err := os.OpenFile(filepath.Join(logsDir, "app.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(filepath.Join(logsDir, "app.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}

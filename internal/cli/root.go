@@ -79,7 +79,7 @@ func ensureConfig(store *state.Store) (state.Config, error) {
 	}
 	if cfg.SourceName == "" {
 		cfg = state.DefaultConfig()
-		if err := store.SaveConfig(cfg); err != nil {
+		if err := store.WithLock(func() error { return store.SaveConfig(cfg) }); err != nil {
 			return state.Config{}, err
 		}
 	}

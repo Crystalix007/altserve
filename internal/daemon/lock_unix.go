@@ -11,7 +11,7 @@ import (
 // returned file's Close releases the lock; holding it for the daemon's
 // process lifetime is what enforces single-instance semantics.
 func acquireLock(lockPath string) (*os.File, error) {
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}

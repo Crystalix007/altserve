@@ -4,7 +4,6 @@ package ipa
 
 import (
 	"archive/zip"
-	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -36,6 +35,18 @@ type Extracted struct {
 // permissions (e.g. NSCameraUsageDescription, NSLocationWhenInUseUsageDescription).
 var usageDescriptionRE = regexp.MustCompile(`^NS.+UsageDescription$`)
 
+// Caps bounding hostile input during IPA ingestion. Real IPAs have
+// Info.plist < 1 MiB, icons < 30 MiB, and secrets live in small files, so
+// these are generous while keeping a crafted build from exhausting memory or
+// CPU (zip bombs, giant plists, metadata amplification into /source.json).
+const (
+	maxInfoPlist = 16 << 20 // 16 MiB
+	maxIconSize  = 32 << 20 // 32 MiB per icon entry
+	maxEntrySize = 64 << 20 // 64 MiB per entry elsewhere (secret scan)
+	maxTotalRead = 1 << 30  // 1 GiB total decompressed across read entries
+	maxPrivacy   = 64       // privacy key count
+)
+
 // Extract parses the IPA at path.
 //
 // Errors: not a valid zip, no Payload/*.app directory, missing/malformed
@@ -65,12 +76,13 @@ func Extract(path string) (*Extracted, error) {
 	}
 
 	var raw []byte
-	if err := readZipFile(infoPlist, &raw); err != nil {
+	raw, err = readBounded(infoPlist, maxInfoPlist)
+	if err != nil {
 		return nil, fmt.Errorf("ipa %s: read Info.plist: %w", path, err)
 	}
 
 	var plistData map[string]any
-	if _, err := plist.Unmarshal(raw, &plistData); err != nil {
+	if err := unmarshalPlist(raw, &plistData); err != nil {
 		return nil, fmt.Errorf("ipa %s: parse Info.plist: %w", path, err)
 	}
 
@@ -91,6 +103,13 @@ func Extract(path string) (*Extracted, error) {
 		return nil, fmt.Errorf("ipa %s: Info.plist missing CFBundleShortVersionString", path)
 	}
 	md.Privacy = extractPrivacy(plistData)
+	// Bound attacker-controlled metadata before it persists into meta.json
+	// and is amplified on every public /source.json request.
+	md.Name = truncateString(md.Name, 256)
+	md.Version = truncateString(md.Version, 64)
+	md.BuildVersion = truncateString(md.BuildVersion, 64)
+	md.MinimumOSVersion = truncateString(md.MinimumOSVersion, 64)
+	md.Privacy = capPrivacy(md.Privacy)
 
 	icon, err := largestIcon(zr, appDir)
 	if err != nil {
@@ -138,11 +157,13 @@ func findAppBundle(zr *zip.Reader) (string, *zip.File) {
 	return apps[0], infoByApp[apps[0]]
 }
 
-// largestIcon returns the bytes of the largest PNG anywhere inside the app
-// bundle, or nil when the bundle contains no PNGs (e.g. an asset catalog only).
+// largestIcon returns the bytes of the largest PNG inside the app bundle
+// (capped), or nil when the bundle contains no readable PNG (e.g. an asset
+// catalog only).
 func largestIcon(zr *zip.Reader, appDir string) ([]byte, error) {
 	prefix := appDir + "/"
 	var best []byte
+	var total uint64
 	for _, f := range zr.File {
 		name := f.Name
 		if !strings.HasPrefix(name, prefix) {
@@ -151,9 +172,16 @@ func largestIcon(zr *zip.Reader, appDir string) ([]byte, error) {
 		if !strings.EqualFold(path.Ext(path.Base(name)), ".png") {
 			continue
 		}
-		var data []byte
-		if err := readZipFile(f, &data); err != nil {
-			return nil, err
+		if f.UncompressedSize64 > maxIconSize {
+			continue
+		}
+		if total+f.UncompressedSize64 > maxTotalRead {
+			break
+		}
+		total += f.UncompressedSize64
+		data, err := readBounded(f, maxIconSize)
+		if err != nil {
+			continue
 		}
 		if len(data) > len(best) {
 			best = data
@@ -162,18 +190,65 @@ func largestIcon(zr *zip.Reader, appDir string) ([]byte, error) {
 	return best, nil
 }
 
-func readZipFile(f *zip.File, dst *[]byte) error {
-	rc, err := f.Open()
+// readBounded reads a zip entry fully but refuses to decompress more than max
+// bytes. The central-directory UncompressedSize64 is checked first so huge
+// entries are rejected without decompression, and a LimitReader guards
+// against unreliable size fields.
+func readBounded(entry *zip.File, max uint64) ([]byte, error) {
+	if entry.UncompressedSize64 > max {
+		return nil, fmt.Errorf("zip entry %s: %d bytes uncompressed exceeds limit %d", entry.Name, entry.UncompressedSize64, max)
+	}
+	rc, err := entry.Open()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rc.Close()
-	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, rc); err != nil {
-		return err
+	data, err := io.ReadAll(io.LimitReader(rc, int64(max)+1))
+	if err != nil {
+		return nil, err
 	}
-	*dst = buf.Bytes()
-	return nil
+	if uint64(len(data)) > max {
+		return nil, fmt.Errorf("zip entry %s: exceeds limit %d bytes", entry.Name, max)
+	}
+	return data, nil
+}
+
+// unmarshalPlist wraps howett.net/plist: v1.0.1 re-panics runtime errors
+// (OOM, makeslice, stack exhaustion) on hostile input, which would otherwise
+// crash the CLI; convert any panic into an error instead.
+func unmarshalPlist(raw []byte, v *map[string]any) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("plist parse panicked: %v", r)
+		}
+	}()
+	_, err = plist.Unmarshal(raw, v)
+	return err
+}
+
+// truncateString caps s at max runes (byte-safe for UTF-8).
+func truncateString(s string, max int) string {
+	r := []rune(s)
+	if len(r) > max {
+		return string(r[:max])
+	}
+	return s
+}
+
+// capPrivacy bounds the privacy key count and value sizes extracted from a
+// hostile Info.plist.
+func capPrivacy(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string)
+	for k, v := range m {
+		if len(out) >= maxPrivacy {
+			break
+		}
+		out[truncateString(k, 128)] = truncateString(v, 4096)
+	}
+	return out
 }
 
 func plistString(m map[string]any, key string) string {

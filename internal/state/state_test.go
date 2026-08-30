@@ -418,3 +418,33 @@ func TestWithLock(t *testing.T) {
 		t.Fatal("expected propagated error from fn")
 	}
 }
+
+func TestAddBuildSegmentCollision(t *testing.T) {
+	s := mustOpen(t)
+	app := &App{Name: "t", BundleIdentifier: "com.example.t"}
+	if err := s.AddApp(app); err != nil {
+		t.Fatal(err)
+	}
+	ipa := filepath.Join(t.TempDir(), "a.ipa")
+	if err := os.WriteFile(ipa, []byte("ipa"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddBuild("com.example.t", Build{Version: "1.0-2", BuildVersion: "1", Date: time.Now()}, ipa, false); err != nil {
+		t.Fatal(err)
+	}
+	// "1.0/2" sanitizes to "1.0-2": must collide, not silently alias to the
+	// same on-disk location as the registered build.
+	if err := s.AddBuild("com.example.t", Build{Version: "1.0/2", BuildVersion: "1", Date: time.Now()}, ipa, false); err == nil {
+		t.Fatal("expected segment collision error")
+	}
+}
+
+func TestSaveConfigRejectsBadBaseURL(t *testing.T) {
+	s := mustOpen(t)
+	if err := s.SaveConfig(Config{SourceName: "t", BaseURL: "file:///etc/passwd"}); err == nil {
+		t.Fatal("expected non-http(s) baseURL to be rejected")
+	}
+	if err := s.SaveConfig(Config{SourceName: "t", BaseURL: "https://altserve.tail1234.ts.net"}); err != nil {
+		t.Fatalf("valid baseURL rejected: %v", err)
+	}
+}

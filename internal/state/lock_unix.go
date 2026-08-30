@@ -9,7 +9,7 @@ import (
 
 // withLock takes an exclusive flock on lockPath for the duration of fn.
 func withLock(lockPath string, fn func() error) error {
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}

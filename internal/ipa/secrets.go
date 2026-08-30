@@ -54,7 +54,18 @@ func ScanSecrets(ipaPath string) ([]string, error) {
 		overlap   = 4096
 	)
 	var findings []string
+	var total uint64
 	for _, entry := range zr.File {
+		if len(findings) >= 1000 {
+			break
+		}
+		if entry.UncompressedSize64 > maxEntrySize {
+			continue // oversized entries are skipped: real secrets live in small files
+		}
+		if total+entry.UncompressedSize64 > maxTotalRead {
+			break
+		}
+		total += entry.UncompressedSize64
 		rc, err := entry.Open()
 		if err != nil {
 			continue

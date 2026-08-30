@@ -64,31 +64,38 @@ func newAppAddCmd() *cobra.Command {
 				Privacy:          ex.Metadata.Privacy,
 				Entitlements:     splitCSV(entitlements),
 			}
-			if err := store.AddApp(app); err != nil {
-				return err
-			}
 			icon, err := resolveIcon(ex.Icon, iconPath)
 			if err != nil {
 				return err
 			}
-			if len(icon) > 0 {
-				if err := store.WriteIcon(id, icon); err != nil {
+			return store.WithLock(func() error {
+				// The existence check and the writes share the lock so two
+				// concurrent adds can't both pass the check.
+				if _, err := store.GetApp(id); err == nil {
+					return fmt.Errorf("app %q already exists; use 'altserve app push' to add a build", id)
+				}
+				if err := store.AddApp(app); err != nil {
 					return err
 				}
-			}
-			if err := store.AddBuild(id, state.Build{
-				Version:            ex.Metadata.Version,
-				BuildVersion:       ex.Metadata.BuildVersion,
-				MinOSVersion:       ex.Metadata.MinimumOSVersion,
-				Date:               time.Now(),
-				Notes:              notes,
-				CertifiedNoSecrets: certify,
-			}, args[0], false); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "added %s (%s) v%s (%s)\n",
-				appName, id, ex.Metadata.Version, ex.Metadata.BuildVersion)
-			return nil
+				if len(icon) > 0 {
+					if err := store.WriteIcon(id, icon); err != nil {
+						return err
+					}
+				}
+				if err := store.AddBuild(id, state.Build{
+					Version:            ex.Metadata.Version,
+					BuildVersion:       ex.Metadata.BuildVersion,
+					MinOSVersion:       ex.Metadata.MinimumOSVersion,
+					Date:               time.Now(),
+					Notes:              notes,
+					CertifiedNoSecrets: certify,
+				}, args[0], false); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "added %s (%s) v%s (%s)\n",
+					cleanTerm(appName), cleanTerm(id), ex.Metadata.Version, ex.Metadata.BuildVersion)
+				return nil
+			})
 		},
 	}
 	c.Flags().StringVar(&name, "name", "", "display name (default: from IPA)")
@@ -120,37 +127,39 @@ func newAppPushCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			app, err := store.GetApp(id)
-			if err != nil {
-				return fmt.Errorf("no app with bundle id %q; add it first with 'altserve app add'", id)
-			}
-			if err := checkSecrets(cmd, args[0], certify, publicServing(store)); err != nil {
-				return err
-			}
-			if err := store.AddBuild(id, state.Build{
-				Version:            ex.Metadata.Version,
-				BuildVersion:       ex.Metadata.BuildVersion,
-				MinOSVersion:       ex.Metadata.MinimumOSVersion,
-				Date:               time.Now(),
-				Notes:              notes,
-				CertifiedNoSecrets: certify,
-			}, args[0], force); err != nil {
-				return err
-			}
-			if !app.HasIcon {
-				icon, err := resolveIcon(ex.Icon, iconPath)
+			return store.WithLock(func() error {
+				app, err := store.GetApp(id)
 				if err != nil {
+					return fmt.Errorf("no app with bundle id %q; add it first with 'altserve app add'", cleanTerm(id))
+				}
+				if err := checkSecrets(cmd, args[0], certify, publicServing(store)); err != nil {
 					return err
 				}
-				if len(icon) > 0 {
-					if err := store.WriteIcon(id, icon); err != nil {
+				if err := store.AddBuild(id, state.Build{
+					Version:            ex.Metadata.Version,
+					BuildVersion:       ex.Metadata.BuildVersion,
+					MinOSVersion:       ex.Metadata.MinimumOSVersion,
+					Date:               time.Now(),
+					Notes:              notes,
+					CertifiedNoSecrets: certify,
+				}, args[0], force); err != nil {
+					return err
+				}
+				if !app.HasIcon {
+					icon, err := resolveIcon(ex.Icon, iconPath)
+					if err != nil {
 						return err
 					}
+					if len(icon) > 0 {
+						if err := store.WriteIcon(id, icon); err != nil {
+							return err
+						}
+					}
 				}
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "pushed %s v%s (%s)\n",
-				app.Name, ex.Metadata.Version, ex.Metadata.BuildVersion)
-			return nil
+				fmt.Fprintf(cmd.OutOrStdout(), "pushed %s v%s (%s)\n",
+					cleanTerm(app.Name), ex.Metadata.Version, ex.Metadata.BuildVersion)
+				return nil
+			})
 		},
 	}
 	c.Flags().BoolVar(&force, "force", false, "replace an existing build with the same version")
@@ -195,7 +204,7 @@ func newAppListCmd() *cobra.Command {
 					updated = b.Date.Format("2006-01-02 15:04")
 				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n",
-					a.Name, a.BundleIdentifier, latest, len(a.Builds), humanSize(size), updated)
+					cleanTerm(a.Name), cleanTerm(a.BundleIdentifier), latest, len(a.Builds), humanSize(size), updated)
 			}
 			return w.Flush()
 		},
@@ -225,19 +234,19 @@ func newAppInfoCmd() *cobra.Command {
 				return nil
 			}
 			w := cmd.OutOrStdout()
-			fmt.Fprintf(w, "name: %s\n", app.Name)
-			fmt.Fprintf(w, "id: %s\n", app.BundleIdentifier)
+			fmt.Fprintf(w, "name: %s\n", cleanTerm(app.Name))
+			fmt.Fprintf(w, "id: %s\n", cleanTerm(app.BundleIdentifier))
 			if app.DeveloperName != "" {
-				fmt.Fprintf(w, "developer: %s\n", app.DeveloperName)
+				fmt.Fprintf(w, "developer: %s\n", cleanTerm(app.DeveloperName))
 			}
 			if app.Subtitle != "" {
-				fmt.Fprintf(w, "subtitle: %s\n", app.Subtitle)
+				fmt.Fprintf(w, "subtitle: %s\n", cleanTerm(app.Subtitle))
 			}
 			if app.Description != "" {
-				fmt.Fprintf(w, "description: %s\n", app.Description)
+				fmt.Fprintf(w, "description: %s\n", cleanTerm(app.Description))
 			}
 			if len(app.Entitlements) > 0 {
-				fmt.Fprintf(w, "entitlements: %s\n", strings.Join(app.Entitlements, ", "))
+				fmt.Fprintf(w, "entitlements: %s\n", cleanTerm(strings.Join(app.Entitlements, ", ")))
 			}
 			keys := make([]string, 0, len(app.Privacy))
 			for k := range app.Privacy {
@@ -245,7 +254,7 @@ func newAppInfoCmd() *cobra.Command {
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
-				fmt.Fprintf(w, "privacy: %s = %s\n", k, app.Privacy[k])
+				fmt.Fprintf(w, "privacy: %s = %s\n", cleanTerm(k), cleanTerm(app.Privacy[k]))
 			}
 			for _, b := range app.Builds {
 				fmt.Fprintf(w, "build v%s (%s) %s %s", b.Version, b.BuildVersion,
@@ -276,7 +285,7 @@ func newAppRemoveCmd() *cobra.Command {
 				if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
 					return errors.New("removing an app needs confirmation: pass --yes (stdin is not a terminal)")
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Remove %s? [y/N] ", id)
+				fmt.Fprintf(cmd.OutOrStdout(), "Remove %s? [y/N] ", cleanTerm(id))
 				line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 				if err != nil {
 					return err
@@ -290,11 +299,13 @@ func newAppRemoveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := store.RemoveApp(id); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "removed %s\n", id)
-			return nil
+			return store.WithLock(func() error {
+				if err := store.RemoveApp(id); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "removed %s\n", cleanTerm(id))
+				return nil
+			})
 		},
 	}
 	c.Flags().BoolVar(&yes, "yes", false, "skip the confirmation prompt")
@@ -355,6 +366,18 @@ func checkSecrets(cmd *cobra.Command, ipaPath string, certified, public bool) er
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "NOTE: certification recorded — double-check these findings before publishing.")
 	return nil
+}
+
+// cleanTerm strips control characters from values printed to a terminal, so
+// IPA metadata (bundle ids, display names) can't inject ANSI escapes or fake
+// prompts into operator output.
+func cleanTerm(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // resolveIcon returns the icon bytes: the --icon file when given, otherwise
