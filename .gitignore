@@ -3,6 +3,6 @@ build/
 *.test
 .DS_Store
 .alt-serve/
-state/
+/state
 /altserve
 *.ipa
