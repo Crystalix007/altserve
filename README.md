@@ -86,7 +86,7 @@ and `--json`.
   Tailscale admin console; without it `serve` reports the error and tells you
   where to enable it.
 - **First-run authentication**: with no `TS_AUTHKEY`, the daemon prints
-  "To authenticate, visit: https://login.tailscale.com/a/…" on its first run
+  "To authenticate, visit: <https://login.tailscale.com/a/…>" on its first run
   (in the terminal, or in `<state>/logs/daemon.log` when started via `up`).
   Open it once; the node key is cached in `<state>/tsnet` and every later
   launch is automatic. `TSNET_FORCE_LOGIN=1` forces a fresh login; wipe

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -49,7 +50,7 @@ func Start() error {
 		return bootstrapLaunchd()
 	case "linux":
 		if err := runCombined("systemctl", "--user", "start", systemdUnitName); err != nil {
-			if running, rerr := Running(); rerr == nil && running {
+			if running, rerr := ServiceRunning(); rerr == nil && running {
 				return nil
 			}
 			return err
@@ -82,8 +83,10 @@ func Stop() error {
 	}
 }
 
-// Running reports whether the service is currently active (best effort).
-func Running() (bool, error) {
+// ServiceRunning reports whether the managed OS service (launchd/systemd) is
+// currently active (best effort). It does NOT see foreground `serve`
+// processes — use Running for that.
+func ServiceRunning() (bool, error) {
 	switch runtime.GOOS {
 	case "darwin":
 		err := exec.Command("launchctl", "print",
@@ -98,6 +101,35 @@ func Running() (bool, error) {
 	default:
 		return false, fmt.Errorf("daemon: unsupported platform %q", runtime.GOOS)
 	}
+}
+
+// Running reports whether a daemon is running at all: either the managed OS
+// service or a foreground process with a live daemon.pid.
+func Running(stateDir string) (bool, error) {
+	if service, err := ServiceRunning(); err != nil {
+		return false, err
+	} else if service {
+		return true, nil
+	}
+	return ForegroundPid(stateDir) != 0, nil
+}
+
+// ForegroundPid returns the pid of a live foreground daemon as recorded in
+// <stateDir>/daemon.pid, or 0 when there is none (no file, stale pid, or
+// unsupported platform check).
+func ForegroundPid(stateDir string) int {
+	data, err := os.ReadFile(filepath.Join(stateDir, "daemon.pid"))
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	if !processAlive(pid) {
+		return 0
+	}
+	return pid
 }
 
 // --- macOS / launchd ---

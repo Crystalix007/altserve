@@ -110,11 +110,12 @@ func newFunnelCmd() *cobra.Command {
 			if err := store.SaveConfig(cfg); err != nil {
 				return err
 			}
-			running, err := daemon.Running()
+			service, err := daemon.ServiceRunning()
 			if err != nil {
 				return err
 			}
-			if running {
+			switch {
+			case service:
 				if err := daemon.Stop(); err != nil {
 					return err
 				}
@@ -122,7 +123,9 @@ func newFunnelCmd() *cobra.Command {
 					return err
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "funnel %s (daemon restarted)\n", args[0])
-			} else {
+			case daemon.ForegroundPid(store.Dir()) != 0:
+				fmt.Fprintf(cmd.OutOrStdout(), "funnel %s — the daemon is running as a foreground process; restart it manually (Ctrl-C, then 'altserve serve') for the change to take effect\n", args[0])
+			default:
 				fmt.Fprintf(cmd.OutOrStdout(), "funnel %s (daemon not running; takes effect on next start)\n", args[0])
 			}
 			return nil
@@ -199,17 +202,19 @@ func newStatusCmd() *cobra.Command {
 
 // printStatus prints the daemon's running state plus status.json contents.
 func printStatus(cmd *cobra.Command) error {
-	running, err := daemon.Running()
-	if err != nil {
-		return err
-	}
 	dir, err := stateDir(cmd)
 	if err != nil {
 		return err
 	}
+	service, err := daemon.ServiceRunning()
+	if err != nil {
+		return err
+	}
+	fg := daemon.ForegroundPid(dir)
+	running := service || fg != 0
 	st, _ := readStatus(filepath.Join(dir, "status.json"))
 	if jsonOut(cmd) {
-		out := map[string]any{"running": running}
+		out := map[string]any{"running": running, "service": service, "foregroundPid": fg}
 		if st != nil {
 			out["status"] = st
 		}
@@ -221,9 +226,12 @@ func printStatus(cmd *cobra.Command) error {
 		return nil
 	}
 	w := cmd.OutOrStdout()
-	if running {
-		fmt.Fprintln(w, "daemon: running")
-	} else {
+	switch {
+	case service:
+		fmt.Fprintln(w, "daemon: running (service)")
+	case fg != 0:
+		fmt.Fprintf(w, "daemon: running (pid %d, foreground)\n", fg)
+	default:
 		fmt.Fprintln(w, "daemon: not running")
 	}
 	if st != nil {
