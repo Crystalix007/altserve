@@ -12,13 +12,10 @@ go build -o altserve ./cmd/altserve
 
 # 1. Point Tailscale at the machine: Funnel must be enabled for the node
 #    (https://login.tailscale.com/admin/servers).
-#    Authentication is optional — the FIRST run prints an interactive login
-#    URL: open it once in a browser to add the node, and the key is cached
-#    in <state>/tsnet forever after. Set TS_AUTHKEY only if you can't open
-#    a browser (headless box):
-export TS_AUTHKEY=tskey-auth-...      # optional
 
-# 2. One-command deploy — installs the daemon, starts it, prints the source URL + QR:
+# 2. One-command deploy — installs the daemon, starts it, prints the source URL + QR.
+#    The first run logs a Tailscale auth link; open it once (key cached in
+#    <state>/tsnet):
 ./altserve up
 
 # 3. Add an app from a local IPA (metadata, icon, privacy keys extracted automatically):
@@ -129,12 +126,16 @@ generated icon; the menu bar works from the plain binary too.
 - **Funnel pre-requisite**: Funnel must be enabled for the node in the
   Tailscale admin console; without it `serve` reports the error and tells you
   where to enable it.
-- **First-run authentication**: with no `TS_AUTHKEY`, the daemon prints
-  "To authenticate, visit: <https://login.tailscale.com/a/…>" on its first run
-  (in the terminal, or in `<state>/logs/daemon.log` when started via `up`).
-  Open it once; the node key is cached in `<state>/tsnet` and every later
-  launch is automatic. `TSNET_FORCE_LOGIN=1` forces a fresh login; wipe
-  `<state>/tsnet` or delete the node in the admin console to re-enroll.
+- **First-run authentication**: by default the daemon authenticates
+  interactively — its first run prints "To authenticate, visit:
+  <https://login.tailscale.com/a/…>" (in the terminal, or in
+  `<state>/logs/daemon.err.log` when started via `up`). Open it once; the node
+  key is cached in `<state>/tsnet` and every later launch is automatic. On a
+  headless box where you can't open a browser, set `TS_AUTHKEY` (a
+  pre-authorized key from the admin console) in the daemon's environment
+  instead — e.g. in the LaunchAgent/systemd unit. `TSNET_FORCE_LOGIN=1`
+  forces a fresh login; wipe `<state>/tsnet` or delete the node in the admin
+  console to re-enroll.
 - **Entitlements**: AltStore validates `appPermissions` against the IPA and
   refuses to install on mismatch. Privacy keys are extracted automatically; if
   an install fails on entitlements, add them explicitly:
