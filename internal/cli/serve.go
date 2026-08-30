@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"runtime"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -94,7 +95,15 @@ func newServeCmd() *cobra.Command {
 			}); err != nil {
 				return err
 			}
-			return <-daemonErr
+			// The tray cancels runCtx on quit, so the daemon should exit
+			// promptly; bound the wait so a pathological shutdown can never
+			// keep the process (and its status item) alive.
+			select {
+			case err := <-daemonErr:
+				return err
+			case <-time.After(10 * time.Second):
+				return fmt.Errorf("daemon did not exit after tray quit")
+			}
 		},
 	}
 	c.Flags().BoolVar(&local, "local", false, "plain HTTP on --port without tailscale (dev/testing)")

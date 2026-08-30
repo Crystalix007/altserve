@@ -30,7 +30,6 @@ var iconPNG []byte
 // the main goroutine (AppKit requirement).
 func Run(ctx context.Context, opts Options) error {
 	var (
-		titleItem  *systray.MenuItem
 		liveItem   *systray.MenuItem
 		funnelItem *systray.MenuItem
 		copyURL    *systray.MenuItem
@@ -44,8 +43,7 @@ func Run(ctx context.Context, opts Options) error {
 		systray.SetTemplateIcon(iconPNG, iconPNG) // monochrome glyph: adapts to dark/light menu bar
 		systray.SetTooltip("altserve " + opts.Version)
 
-		titleItem = systray.AddMenuItem("altserve: personal AltStore source", "")
-		titleItem.Disable()
+		systray.AddMenuItem("altserve: personal AltStore source", "") // static title, clickable (not dimmed)
 		liveItem = systray.AddMenuItem("starting…", "")
 		liveItem.Disable()
 		systray.AddSeparator()
@@ -109,6 +107,13 @@ func handleClicks(opts Options, funnelItem, copyURL, openURL, openState, quitIte
 	}()
 	go func() {
 		for range quitItem.ClickedCh {
+			// Cancel the daemon BEFORE quitting: fyne's darwin quit path
+			// ([NSApp stop:]) ends the run loop without ever invoking the
+			// onExit callback, so relying on onExit left the daemon running
+			// and the process — and its status item — alive forever.
+			if opts.Cancel != nil {
+				opts.Cancel()
+			}
 			systray.Quit()
 		}
 	}()
