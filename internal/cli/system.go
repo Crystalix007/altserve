@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -261,10 +260,11 @@ func waitForURL(ctx context.Context, dir string) (string, error) {
 			return "", ctx.Err()
 		case <-ticker.C:
 			if time.Now().After(deadline) {
+				logPath := filepath.Join(dir, "logs", "daemon.log")
 				if last != nil {
-					return "", fmt.Errorf("daemon not reporting a URL yet (mode %s); set TS_AUTHKEY and enable Funnel for this node in the Tailscale admin console, then run 'altserve up' again", last.Mode)
+					return "", fmt.Errorf("daemon not reporting a URL yet (mode %s); if this is the first run, open the authentication URL printed in %s (or set TS_AUTHKEY), and make sure Funnel is enabled for this node in the Tailscale admin console, then run 'altserve up' again", last.Mode, logPath)
 				}
-				return "", errors.New("daemon not reporting yet; set TS_AUTHKEY and enable Funnel for this node in the Tailscale admin console, then run 'altserve up' again")
+				return "", fmt.Errorf("daemon not reporting yet; if this is the first run, open the authentication URL printed in %s (or set TS_AUTHKEY), and make sure Funnel is enabled for this node in the Tailscale admin console, then run 'altserve up' again", logPath)
 			}
 		}
 	}

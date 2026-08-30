@@ -3,13 +3,18 @@
 // tailnet-only TLS, and discovering the node's funnel URL for the source JSON
 // and the 'up' command.
 //
-// Authentication uses the TS_AUTHKEY environment variable (or an OAuth client
-// secret, which tsnet reads itself); there is no interactive login flow.
+// Authentication is optional: with no TS_AUTHKEY set, the first run prints an
+// interactive login URL (via tsnet's UserLogf) to add the node to the
+// tailnet. The node key is then cached in the tsnet state dir
+// (<stateDir>/tsnet), so subsequent launches authenticate automatically.
+// TSNET_FORCE_LOGIN=1 forces a fresh login; an OAuth client secret via
+// TS_CLIENT_SECRET also works.
 package ts
 
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -22,8 +27,10 @@ import (
 
 // Server wraps a tsnet server.
 type Server struct {
-	// Logf receives tsnet backend diagnostics; a no-op by default. The daemon
-	// may set it to its own logger before calling Up.
+	// Logf receives tsnet diagnostics, including the first-run interactive
+	// login URL (routed through tsnet's UserLogf). Defaults to log.Printf so
+	// the authentication URL is never swallowed; the daemon may replace it
+	// before calling Up.
 	Logf func(format string, args ...any)
 
 	srv     *tsnet.Server
@@ -40,12 +47,12 @@ func New(cfg state.Config, stateDir string) *Server {
 	dir := filepath.Join(stateDir, "tsnet")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return &Server{
-			Logf:  func(string, ...any) {},
+			Logf:  log.Printf,
 			setup: fmt.Errorf("tailscale: create state dir %s: %w", dir, err),
 		}
 	}
 	return &Server{
-		Logf: func(string, ...any) {},
+		Logf: log.Printf,
 		srv: &tsnet.Server{
 			Hostname: cfg.Hostname,
 			Dir:      dir,
@@ -60,11 +67,15 @@ func (s *Server) Up(ctx context.Context) error {
 		return s.setup
 	}
 	s.srv.Logf = s.Logf
+	s.srv.UserLogf = s.Logf
+	// On first run (no auth key, no cached node key) Up blocks while waiting
+	// for the user to open the printed authentication URL; the node key is
+	// then cached in the tsnet state dir so later launches skip login.
 	if _, err := s.srv.Up(ctx); err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("tailscale: join tailnet: %w (set TS_AUTHKEY, or use an OAuth client secret, and make sure this node is approved in the admin console)", err)
+			return fmt.Errorf("tailscale: join tailnet: %w (on first run, open the authentication URL printed above; alternatively set TS_AUTHKEY or TS_CLIENT_SECRET; then ensure the node is approved in the admin console)", err)
 		}
-		return fmt.Errorf("tailscale: join tailnet: %w (set TS_AUTHKEY or approve this node in the admin console)", err)
+		return fmt.Errorf("tailscale: join tailnet: %w (open the printed authentication URL on first run, or set TS_AUTHKEY / TS_CLIENT_SECRET; ensure the node is approved in the admin console)", err)
 	}
 	s.started = true
 	return nil
@@ -85,6 +96,7 @@ func (s *Server) ListenFunnel(ctx context.Context, addr string) (net.Listener, e
 		return nil, fmt.Errorf("tailscale: server closed")
 	}
 	s.srv.Logf = s.Logf
+	s.srv.UserLogf = s.Logf
 	ln, err := s.srv.ListenFunnel("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("tailscale: enable funnel on %s: %w (enable Funnel for this node at https://login.tailscale.com/admin/servers; funnel supports tcp on ports 443, 8443 and 10000)", addr, err)
@@ -105,6 +117,7 @@ func (s *Server) ListenTLS(ctx context.Context, addr string) (net.Listener, erro
 		return nil, fmt.Errorf("tailscale: server closed")
 	}
 	s.srv.Logf = s.Logf
+	s.srv.UserLogf = s.Logf
 	ln, err := s.srv.ListenTLS("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("tailscale: listen on %s: %w", addr, err)

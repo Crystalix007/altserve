@@ -10,10 +10,13 @@ that works on any device with internet, not just your LAN.
 ```sh
 go build -o altserve ./cmd/altserve
 
-# 1. Point Tailscale at the machine: Funnel must be enabled for the node.
-#    (https://login.tailscale.com/admin/servers) and an auth key should be in
-#    the environment when the daemon runs:
-export TS_AUTHKEY=tskey-auth-...
+# 1. Point Tailscale at the machine: Funnel must be enabled for the node
+#    (https://login.tailscale.com/admin/servers).
+#    Authentication is optional — the FIRST run prints an interactive login
+#    URL: open it once in a browser to add the node, and the key is cached
+#    in <state>/tsnet forever after. Set TS_AUTHKEY only if you can't open
+#    a browser (headless box):
+export TS_AUTHKEY=tskey-auth-...      # optional
 
 # 2. One-command deploy — installs the daemon, starts it, prints the source URL + QR:
 ./altserve up
@@ -82,6 +85,12 @@ and `--json`.
 - **Funnel pre-requisite**: Funnel must be enabled for the node in the
   Tailscale admin console; without it `serve` reports the error and tells you
   where to enable it.
+- **First-run authentication**: with no `TS_AUTHKEY`, the daemon prints
+  "To authenticate, visit: https://login.tailscale.com/a/…" on its first run
+  (in the terminal, or in `<state>/logs/daemon.log` when started via `up`).
+  Open it once; the node key is cached in `<state>/tsnet` and every later
+  launch is automatic. `TSNET_FORCE_LOGIN=1` forces a fresh login; wipe
+  `<state>/tsnet` or delete the node in the admin console to re-enroll.
 - **Entitlements**: AltStore validates `appPermissions` against the IPA and
   refuses to install on mismatch. Privacy keys are extracted automatically; if
   an install fails on entitlements, add them explicitly:
